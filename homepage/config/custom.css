@@ -1,0 +1,158 @@
+/* Only what settings.yaml can't do: page width, stat tiles and block text size. */
+
+#inner_wrapper > .container {
+  max-width: 56rem;
+}
+
+/* Stat tiles: two per row on a phone, four on wider screens.
+   The title and the last tile (disk) span the full width. */
+#widgets-wrap {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+#widgets-wrap > .information-widget-greeting,
+#widgets-wrap > :nth-child(6) {
+  grid-column: 1 / -1;
+}
+
+#widgets-wrap > .information-widget-greeting {
+  justify-self: start;
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+}
+
+#widgets-wrap > #information-widgets-right:empty {
+  display: none;
+}
+
+/* column-reverse puts the label above the value. */
+#widgets-wrap > .widget-container:has(.information-widget-resource) {
+  flex-flow: column-reverse nowrap;
+  justify-content: flex-end;
+  align-self: stretch;
+  gap: 0.25rem;
+  padding: 0.75rem 0.875rem 0.875rem;
+  border-radius: 0.5rem;
+  background: rgb(var(--color-900) / 0.5);
+}
+
+#widgets-wrap > .widget-container:has(.information-widget-resource) > div {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  font-size: 0.875rem;
+  color: rgb(var(--color-300));
+}
+
+.information-widget-resource {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+}
+
+.information-widget-resource .resource-icon {
+  display: none;
+}
+
+.information-widget-resource > div {
+  flex: 1;
+  margin: 0;
+}
+
+.information-widget-resource > div > div:not(.resource-usage) {
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+}
+
+.information-widget-resource .resource-value {
+  padding: 0;
+  /* Shrinks on very narrow phones so value and unit stay on one line. */
+  font-size: clamp(1.25rem, 6.6vw, 1.625rem);
+  line-height: 2rem;
+  white-space: nowrap;
+  font-weight: 600;
+  color: rgb(var(--color-50));
+}
+
+.information-widget-resource .resource-usage {
+  height: 0.375rem;
+  margin-top: 0.375rem;
+}
+
+.information-widget-resource .resource-usage > div {
+  height: 100%;
+  background: #38bdf8;
+}
+
+/* CPU, temperature, uptime: the tile label already says it. */
+#widgets-wrap > :is(:nth-child(2), :nth-child(4), :nth-child(5)) .resource-value + div {
+  display: none;
+}
+
+/* Homepage's uptime bar only shows seconds of the current minute. */
+#widgets-wrap > :nth-child(5) .resource-usage {
+  display: none;
+}
+
+/* Disk: free and total on one line, above the bar. */
+.information-widget-resource > .expanded {
+  flex-flow: row wrap;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.information-widget-resource > .expanded > div:nth-child(2) .resource-value {
+  font-size: 1rem;
+}
+
+/* Service cards */
+.services-group + .services-group {
+  margin-top: 1rem;
+}
+
+.service-name {
+  font-size: 1rem;
+}
+
+.service-description {
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.service-block-value {
+  font-size: 1rem;
+  font-variant-numeric: normal;
+}
+
+.service-block-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  opacity: 0.8;
+}
+
+@media (max-width: 47.99rem) {
+  .service-container {
+    flex-wrap: wrap;
+  }
+
+  .service-block {
+    flex-basis: 40%;
+  }
+}
+
+@media (min-width: 48rem) {
+  #widgets-wrap {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .service-block-value {
+    font-size: 0.875rem;
+  }
+}

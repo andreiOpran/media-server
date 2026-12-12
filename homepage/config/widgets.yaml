@@ -1,0 +1,33 @@
+- greeting:
+    text: Media Server
+    text_size: 3xl
+
+# One entry per stat, so each gets its own label and tile.
+- resources:
+    label: CPU
+    cpu: true
+    refresh: 3000
+
+- resources:
+    label: RAM
+    memory: true
+    refresh: 3000
+
+- resources:
+    label: Temperature
+    cputemp: true
+    tempmin: 0
+    tempmax: 100
+    units: metric
+    refresh: 3000
+
+- resources:
+    label: Uptime
+    uptime: true
+    refresh: 3000
+
+- resources:
+    label: Media disk
+    disk: /srv/media
+    expanded: true
+    refresh: 60000

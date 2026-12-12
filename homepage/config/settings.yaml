@@ -1,0 +1,20 @@
+title: Media Server
+theme: dark
+color: slate
+headerStyle: clean
+cardStyle: hairline
+blockStyle: refined
+statusStyle: dot
+disableCollapse: true
+hideVersion: true
+# Open links in the same tab, so Back works on the phone.
+target: _self
+# Rows collapse to a single column on narrow screens.
+layout:
+  Media:
+    style: row
+    columns: 2
+    useEqualHeights: true
+  System:
+    style: row
+    columns: 2

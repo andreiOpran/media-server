@@ -3,3 +3,14 @@
 /jellyfin*/
 /qbittorrent*/
 .env
+
+# Homepage: track only our own files, not the ones it generates next to them.
+/homepage/config/*
+!/homepage/config/bookmarks.yaml
+!/homepage/config/custom.css
+!/homepage/config/services.yaml
+!/homepage/config/settings.yaml
+!/homepage/config/widgets.yaml
+
+# Local config backups; may contain .env.
+/backups/
