@@ -40,7 +40,7 @@ The dashboard is configured in `homepage/config/`:
 
 After editing these, press the refresh icon at the bottom of the page. If it answers "Host validation failed", add the address you used to `HOMEPAGE_ALLOWED_HOSTS` in `.env`.
 
-The widgets read their credentials from the `HOMEPAGE_VAR_` lines in `.env`. They are commented out in `services.yaml` until those are filled in: set the credentials first, then uncomment the `widget:` blocks. After any change to `.env`, run `./media.sh start homepage`.
+The widgets read their credentials from the `HOMEPAGE_VAR_` lines in `.env`. Set them before starting Homepage, or comment out the `widget:` blocks in `services.yaml`. After any change to `.env`, run `./media.sh start homepage`.
 
 If you change the qBittorrent password, update `.env` too. After 5 failed logins qBittorrent blocks Homepage for an hour; restarting qBittorrent clears the block.
 

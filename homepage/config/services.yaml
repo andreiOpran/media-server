@@ -4,33 +4,32 @@
         href: http://andrei-ubuntu:8096
         description: Watch films and series
         siteMonitor: http://127.0.0.1:8096/health
-        # PENDING: enable once HOMEPAGE_VAR_JELLYFIN_KEY is set in .env
-        # widget:
-        #   type: jellyfin
-        #   url: http://127.0.0.1:8096
-        #   key: "{{HOMEPAGE_VAR_JELLYFIN_KEY}}"
-        #   version: 2 # Jellyfin 12 and newer
-        #   fields: ["movies", "series"]
-        #   enableBlocks: true
-        #   enableNowPlaying: true
-        #   expandOneStreamToTwoRows: false
-        #   enableMediaControl: false # this page has no login
+        widget:
+          type: jellyfin
+          url: http://127.0.0.1:8096
+          key: "{{HOMEPAGE_VAR_JELLYFIN_KEY}}"
+          version: 2 # Jellyfin 12 and newer
+          fields: ["movies", "series"]
+          enableBlocks: true
+          enableNowPlaying: true
+          expandOneStreamToTwoRows: false
+          enableMediaControl: false # this page has no login
     - qBittorrent:
         icon: qbittorrent.png
         href: http://andrei-ubuntu:18080
         description: Manage downloads
         siteMonitor: http://127.0.0.1:18080
-        # PENDING: enable once HOMEPAGE_VAR_QBITTORRENT_* are set in .env.
-        # Not before: 5 failed logins make qBittorrent ban Homepage for an hour.
-        # widget:
-        #   type: qbittorrent
-        #   url: http://127.0.0.1:18080
-        #   username: "{{HOMEPAGE_VAR_QBITTORRENT_USERNAME}}"
-        #   # Block style, so quotes and symbols in the password can't break the YAML.
-        #   password: |-
-        #     {{HOMEPAGE_VAR_QBITTORRENT_PASSWORD}}
-        #   fields: ["leech", "download", "seed", "upload"]
-        #   enableLeechProgress: true
+        # Needs HOMEPAGE_VAR_QBITTORRENT_* in .env: 5 failed logins make
+        # qBittorrent block Homepage for an hour.
+        widget:
+          type: qbittorrent
+          url: http://127.0.0.1:18080
+          username: "{{HOMEPAGE_VAR_QBITTORRENT_USERNAME}}"
+          # Block style, so quotes and symbols in the password can't break the YAML.
+          password: |-
+            {{HOMEPAGE_VAR_QBITTORRENT_PASSWORD}}
+          fields: ["leech", "download", "seed", "upload"]
+          enableLeechProgress: true
 
 - System:
     - Tailscale:
