@@ -1,0 +1,5 @@
+# Live app state: password hashes, access tokens, databases. Never commit.
+# Globs also cover moved-aside copies such as jellyfin.old/
+/jellyfin*/
+/qbittorrent*/
+.env
