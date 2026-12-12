@@ -2,7 +2,7 @@
     - Jellyfin:
         icon: jellyfin.png
         href: http://andrei-ubuntu:8096
-        description: Watch films and series
+        description: Port 8096
         siteMonitor: http://127.0.0.1:8096/health
         widget:
           type: jellyfin
@@ -17,7 +17,7 @@
     - qBittorrent:
         icon: qbittorrent.png
         href: http://andrei-ubuntu:18080
-        description: Manage downloads
+        description: Port 18080
         siteMonitor: http://127.0.0.1:18080
         # Needs HOMEPAGE_VAR_QBITTORRENT_* in .env: 5 failed logins make
         # qBittorrent block Homepage for an hour.
