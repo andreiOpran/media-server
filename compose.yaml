@@ -22,8 +22,8 @@ services:
       - ./jellyfin/config:/etc/jellyfin
       - ./jellyfin/cache:/var/cache/jellyfin
       - ./jellyfin/log:/var/log/jellyfin
-      # Read-only: the native jellyfin user couldn't write here either.
-      - /srv/media:/srv/media:ro
+      # Writable, so films can be deleted from the Jellyfin apps.
+      - /srv/media:/srv/media
     restart: unless-stopped
 
   qbittorrent:
