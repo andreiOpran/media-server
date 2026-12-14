@@ -18,6 +18,12 @@ Jellyfin, qBittorrent (with VueTorrent) and a Homepage dashboard (with Glances f
 ./media.sh stop homepage    # any command also takes service names
 ```
 
+To run it from any folder as `media start`, `media stop` and so on:
+
+```bash
+ln -s "$PWD/media.sh" ~/.local/bin/media
+```
+
 Containers start at boot. One you stopped with `./media.sh stop` stays stopped after a reboot until you start it again.
 
 ## Setup on a new machine
@@ -32,11 +38,11 @@ Media lives in `/srv/media`, and the containers run as user and group 1000.
 
 The dashboard is configured in `homepage/config/`:
 
-- `services.yaml`: links, status dots, and the Jellyfin and qBittorrent widgets. The `Data` group at the end is not shown: it feeds the films and "More stats".
+- `services.yaml`: links, status dots, and the Jellyfin and qBittorrent widgets. The `Data` group at the end is not shown: it feeds the films, "More stats" and the unfinished films.
 - `widgets.yaml`: title and stat tiles (CPU, RAM, temperature, uptime, disk)
 - `settings.yaml`: theme and layout
 - `custom.css`: the film poster look. It targets stats by position, so check it if you reorder `widgets.yaml`. Its fonts are in `homepage/fonts/` and its [Lucide](https://lucide.dev) icons in `homepage/icons/`. Restart Homepage after adding files there.
-- `custom.js`: the films at the top (the 20 newest take turns, tap a poster to stay on one, "Watch" opens it in Jellyfin), "More stats", and pull down to refresh on touch screens
+- `custom.js`: the films at the top (the 20 newest take turns, tap a poster to stay on one, "Watch" opens it in Jellyfin), "More stats", the unfinished films in the Jellyfin card, and pull down to refresh on touch screens
 - `bookmarks.yaml`: empty on purpose, otherwise Homepage adds sample bookmarks
 
 After editing these, press the refresh button at the top right, or pull down from the top on a phone or tablet. If it answers "Host validation failed", add the address you used to `HOMEPAGE_ALLOWED_HOSTS` in `.env`.
@@ -45,9 +51,41 @@ The widgets read their credentials from the `HOMEPAGE_VAR_` lines in `.env`. Set
 
 If you change the qBittorrent password, update `.env` too. After 5 failed logins qBittorrent blocks Homepage for an hour; restarting qBittorrent clears the block.
 
-Homepage has no login: anyone who can reach port 18000 under an allowed hostname sees the links and stats, the films and their file paths, what is playing, the torrent names and the names of running programs.
+Homepage has no login: anyone who can reach port 18000 under an allowed hostname sees the links and stats, the films and their file paths, what is playing, which films you haven't finished, the torrent names and the names of running programs.
 
 "More stats" gets its server numbers from Glances, which only listens on this machine (`127.0.0.1:61208`). Keep it that way: it has no login and shows full command lines. It measures the network every 5 seconds, so the graphs can show the last 5 minutes.
+
+## Subtitles
+
+- **From the download:** files like `Film.srt` often have no language in the name and an old encoding, which turns ă, ș and ț into question marks. After each download, `notify/fix-subtitles.py` adds a repaired copy such as `Film.ro.srt`. It knows Romanian and English. The original stays, because the torrent shares it.
+- **From opensubtitles.com:** Jellyfin downloads English and Romanian subtitles for films that don't have them, when a film is added and once a day. Sign in under Dashboard > Plugins > Open Subtitles. The languages are in the settings of the Movies library. The bot renames them to `Film.OpenSubtitles.eng.srt`, so the list in Jellyfin shows where they come from. Those without that word came with the film.
+- **Which ones start:** English films start with English subtitles, Romanian films with Romanian ones, and all others with Romanian, or else English. Jellyfin has no setting for this, so the bot adds a copy that is marked as default, such as `Film.en.default.srt`, about a minute after a film arrives. The rule is at the top of `notify/default_subtitles.py`. Your own choice while watching still counts. In your Jellyfin profile, keep the subtitle mode on "Default".
+
+## Share Jellyfin with a friend
+
+Friends get their own Jellyfin account that can only watch: no deleting, downloading or settings. They connect through Tailscale and need a free account there.
+
+1. **Once, before sharing:** run `./media.sh friend rules` and set the rules it prints in Tailscale. They let friends reach Jellyfin only. Without them, a friend can reach everything on this machine, including SSH, qBittorrent and other projects.
+2. Run `./media.sh friend add NAME`. It creates the account, and prints the steps to share this machine and a message to send.
+3. Ask your friend to open port 18000. It must not load.
+
+`./media.sh friend list` shows who has an account. `./media.sh friend remove NAME` deletes one. Also revoke the invite in Tailscale then.
+
+## Telegram bot
+
+The scripts are in `notify/`:
+
+- **Download finished:** the film with its poster, and the free disk space. qBittorrent runs `download-finished.sh`, which first has Jellyfin scan its library, so the film shows up right away. If there is no poster after 4 minutes, the message comes without one.
+- **Disk almost full:** once, when less than 15 GB is free. It can come again after at least 17 GB was free. The limits are at the top of `bot.py`; after changing them, run `docker compose restart telegram-bot`.
+- **Add downloads:** send the bot a `.torrent` file. It refuses if the disk has too little space. The answer shows the progress, updated every 15 seconds. `/downloads` shows everything that is downloading, also torrents added in qBittorrent.
+- **Stuck downloads:** once, when a torrent got no data for an hour, with a button to remove it.
+- **Delete films:** send `/delete`, or press "Free up space" under the disk alert. It shows how long the film was shared and asks before deleting, then removes the film from Jellyfin and its torrent from qBittorrent, with all files. Films only, not series. If you delete a torrent in qBittorrent instead, the bot notices within a minute and has Jellyfin scan its library.
+
+`bot.py` runs in the `telegram-bot` container and only answers the chat in `TELEGRAM_CHAT_ID`.
+
+To set it up, or to use another bot, run `./notify/telegram-setup.py` and follow the steps. Anyone who has the bot's token in `.env` controls the bot. If it leaks, send `/revoke` to @BotFather and run the script again. Telegram can read the messages.
+
+qBittorrent keeps the command in its own settings, so on a new setup enter it under Options > Downloads > Run external program on torrent finished: `/notify/download-finished.sh "%N" "%F"`
 
 ## VueTorrent
 

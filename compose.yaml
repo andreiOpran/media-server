@@ -35,11 +35,47 @@ services:
       PUID: "1000"
       PGID: "1000"
       WEBUI_PORT: "18080"
+      # The last three are for notify/download-finished.sh.
+      JELLYFIN_KEY: ${HOMEPAGE_VAR_JELLYFIN_KEY:-}
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
     volumes:
       - ./qbittorrent/config:/config
       - ./qbittorrent/vuetorrent:/vuetorrent:ro
+      - ./notify:/notify:ro
       - /srv/media:/srv/media
     stop_grace_period: 2m
+    restart: unless-stopped
+
+  # Deletes films on request and warns when the disk is almost full.
+  telegram-bot:
+    image: python:3.15.3-alpine
+    container_name: telegram-bot
+    command: python -u /notify/bot.py
+    user: "1000:1000"
+    network_mode: host
+    init: true
+    environment:
+      TZ: Europe/Bucharest
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      JELLYFIN_KEY: ${HOMEPAGE_VAR_JELLYFIN_KEY:-}
+      JELLYFIN_USER_ID: ${HOMEPAGE_VAR_JELLYFIN_USER_ID:-}
+      QBITTORRENT_USERNAME: ${HOMEPAGE_VAR_QBITTORRENT_USERNAME:-}
+      QBITTORRENT_PASSWORD: ${HOMEPAGE_VAR_QBITTORRENT_PASSWORD:-}
+    volumes:
+      - ./notify:/notify:ro
+      - ./notify/state:/state
+      # To read the free space and see whether files are gone.
+      - /srv/media:/srv/media:ro
+      # Writable, to add subtitles next to the films.
+      - /srv/media/movies:/srv/media/movies
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
     restart: unless-stopped
 
   # Feeds "More stats" on the dashboard. Only reachable from this machine: its
@@ -93,6 +129,7 @@ services:
       HOMEPAGE_ALLOWED_HOSTS: ${HOMEPAGE_ALLOWED_HOSTS:-localhost:18000}
       # Secrets for the widgets, from .env. Used in homepage/config/services.yaml.
       HOMEPAGE_VAR_JELLYFIN_KEY: ${HOMEPAGE_VAR_JELLYFIN_KEY:-}
+      HOMEPAGE_VAR_JELLYFIN_USER_ID: ${HOMEPAGE_VAR_JELLYFIN_USER_ID:-}
       HOMEPAGE_VAR_QBITTORRENT_USERNAME: ${HOMEPAGE_VAR_QBITTORRENT_USERNAME:-}
       HOMEPAGE_VAR_QBITTORRENT_PASSWORD: ${HOMEPAGE_VAR_QBITTORRENT_PASSWORD:-}
       # Keep log files out of the versioned config folder.

@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""Telegram bot for the media server.
+
+- /delete removes films. It goes through qBittorrent and Jellyfin, so a film is
+  gone from both, and never touches files itself.
+- A .torrent file sent to it starts downloading, and the answer shows the progress.
+- /downloads shows everything that is downloading.
+- It tells when a download is stuck.
+- It warns when the disk is almost full.
+- Next to that, it picks the subtitles that films start with (default_subtitles.py).
+
+Only answers the chat in TELEGRAM_CHAT_ID.
+"""
+import hashlib
+import http.cookiejar
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import default_subtitles
+
+LOW = 15  # GB free: below this, send one alert
+OK = 17  # GB free: from here on, the next alert is armed again
+CONFIRM = 300  # seconds a "Delete" button works
+UPDATE = 15  # seconds between progress updates
+STUCK = 3600  # seconds without any data before a download counts as stuck
+MOST = 30  # films in the list, largest first
+LARGEST_TORRENT = 10_000_000  # bytes, of the .torrent file itself
+
+TELEGRAM = "https://api.telegram.org"
+JELLYFIN = "http://127.0.0.1:8096"
+QBITTORRENT = "http://127.0.0.1:18080"
+MEDIA = "/srv/media"
+SENT = Path("/state/disk-alert-sent")  # on disk, so a restart doesn't repeat the alert
+WATCHED = Path("/state/downloads.json")
+
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+
+class Problem(Exception):
+    """Something to tell in the chat."""
+
+
+last_log = None
+
+
+def log(*words):
+    global last_log
+    line = " ".join(map(str, words))
+    if line != last_log:  # a server that is down would fill the log
+        print(line, file=sys.stderr, flush=True)
+    last_log = line
+
+
+def amount(size):
+    return f"{size / 1e9:.1f} GB" if size >= 999.5e6 else f"{size / 1e6:.0f} MB"
+
+
+def duration(seconds):
+    days, hours, minutes = seconds // 86400, seconds // 3600 % 24, seconds // 60 % 60
+    if days:
+        return f"{days} day{'s' if days > 1 else ''}" + (f" {hours} h" if hours else "")
+    if hours:
+        return f"{hours} h" + (f" {minutes} min" if minutes else "")
+    return f"{max(minutes, 1)} min"
+
+
+def short(name):
+    """Some.Film.1988.1080p-GROUP becomes Some Film (1988). Same as in download-finished.sh."""
+    words = re.sub(r"[._\s]+", " ", name).strip()
+    if found := re.match(r"(.+ S\d{2}(E\d{2,3})*)( |$)", words, re.I):
+        return found[1]
+    if found := re.match(r"(.*[^ (\[]) ?[ (\[]((19|20)\d{2})([\]) ]|$)", words):
+        return f"{found[1]} ({found[2]})"
+    return name
+
+
+def free():
+    return shutil.disk_usage(MEDIA).free
+
+
+# Telegram
+
+def telegram(method, **params):
+    request = urllib.request.Request(
+        f"{TELEGRAM}/bot{TOKEN}/{method}",
+        json.dumps(params).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=70) as answer:
+        return json.load(answer)["result"]
+
+
+def attachment(file_id):
+    path = telegram("getFile", file_id=file_id)["file_path"]
+    with urllib.request.urlopen(f"{TELEGRAM}/file/bot{TOKEN}/{path}", timeout=60) as answer:
+        return answer.read()
+
+
+def button(text, data):
+    return [{"text": text, "callback_data": data}]
+
+
+def say(text, buttons=(), message=None):
+    """Sends a message, or changes one that is already there. Returns its ID."""
+    where = {"message_id": message} if message else {}
+    try:
+        return telegram(
+            "editMessageText" if message else "sendMessage",
+            chat_id=CHAT,
+            text=text,
+            reply_markup={"inline_keyboard": list(buttons)},
+            **where,
+        )["message_id"]
+    except urllib.error.HTTPError as error:
+        if message and b"not modified" in error.read():
+            return message
+        raise
+
+
+# Jellyfin
+
+def jellyfin(path, method="GET", **params):
+    request = urllib.request.Request(
+        f"{JELLYFIN}{path}?{urllib.parse.urlencode(params)}",
+        headers={"Authorization": f'MediaBrowser Token="{os.environ["JELLYFIN_KEY"]}"'},
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            body = answer.read()
+    except OSError as error:
+        log("Jellyfin:", error)
+        raise Problem("Jellyfin doesn't answer.") from None
+    return json.loads(body) if body else None
+
+
+def films():
+    """All films, largest first."""
+    items = jellyfin(
+        "/Items",
+        userId=os.environ["JELLYFIN_USER_ID"],
+        recursive="true",
+        includeItemTypes="Movie",
+        collapseBoxSetItems="false",
+        fields="MediaSources",
+    )["Items"]
+    found = []
+    for item in items:
+        files = {source["Path"]: source.get("Size") or 0 for source in item["MediaSources"]}
+        seen = item.get("UserData", {})
+        year = item.get("ProductionYear")
+        found.append({
+            "id": item["Id"],
+            "name": item["Name"] + (f" ({year})" if year else ""),
+            "files": list(files),
+            "size": sum(files.values()),
+            "note": ", watched" if seen.get("Played")
+            else ", unfinished" if seen.get("PlaybackPositionTicks") else "",
+        })
+    return sorted(found, key=lambda film: -film["size"])
+
+
+def scan_library():
+    """Without this, Jellyfin only notices changes after a minute or two."""
+    try:
+        jellyfin("/Library/Refresh", "POST")
+    except Problem:
+        pass  # it looks by itself later
+
+
+# qBittorrent
+
+class QBittorrent:
+    """Calls the API, and logs in when needed."""
+
+    def __init__(self):
+        self.opener = None
+        self.refused = False
+
+    def send(self, path, torrent=None, **params):
+        request = urllib.request.Request(
+            f"{QBITTORRENT}/api/v2/{path}", urllib.parse.urlencode(params).encode()
+        )
+        if torrent:
+            edge = secrets.token_hex(16)
+            request.data = (
+                f'--{edge}\r\nContent-Disposition: form-data; name="torrents"; filename="file.torrent"\r\n'
+                "Content-Type: application/x-bittorrent\r\n\r\n"
+            ).encode() + torrent + f"\r\n--{edge}--\r\n".encode()
+            request.add_header("Content-Type", f"multipart/form-data; boundary={edge}")
+        with self.opener.open(request, timeout=30) as answer:
+            return answer.read().decode()
+
+    def login(self):
+        # Never again after a wrong password: 5 failures block Homepage too.
+        if not self.refused:
+            self.opener = urllib.request.build_opener(
+                urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+            )
+            answer = self.send(
+                "auth/login",
+                username=os.environ["QBITTORRENT_USERNAME"],
+                password=os.environ["QBITTORRENT_PASSWORD"],
+            )
+            self.refused = answer != "Ok."
+        if self.refused:
+            self.opener = None
+            raise Problem("qBittorrent doesn't accept the login in .env.")
+
+    def __call__(self, path, torrent=None, **params):
+        try:
+            if self.opener:
+                try:
+                    return self.send(path, torrent, **params)
+                except urllib.error.HTTPError as error:
+                    if error.code != 403:  # 403: logged out
+                        raise
+            self.login()
+            return self.send(path, torrent, **params)
+        except OSError as error:
+            self.opener = None
+            log("qBittorrent:", error)
+            raise Problem("qBittorrent doesn't answer.") from None
+
+    def torrents(self):
+        return json.loads(self("torrents/info"))
+
+    def files(self):
+        """The paths of all files that belong to a torrent."""
+        return {
+            os.path.join(torrent["save_path"], file["name"])
+            for torrent in self.torrents()
+            for file in json.loads(self("torrents/files", hash=torrent["hash"]))
+        }
+
+
+qbittorrent = QBittorrent()
+
+
+def inside(file, torrent):
+    path = torrent["content_path"].rstrip("/")
+    return file == path or file.startswith(path + "/")
+
+
+def torrents_of(film):
+    """The torrents a film came from. Empty if it wasn't downloaded there."""
+    found = [
+        torrent
+        for torrent in qbittorrent.torrents()
+        if any(inside(file, torrent) for file in film["files"])
+    ]
+    for torrent in found:
+        # Files loose in the download folder: the path says nothing about which.
+        if torrent["content_path"].rstrip("/") == torrent["save_path"].rstrip("/"):
+            raise Problem(f"Can't tell which files belong to {torrent['name']}. Delete it in qBittorrent.")
+    return found
+
+
+# .torrent files
+
+def decode(data, at=0):
+    """Reads one bencoded value. Returns it and where it ends."""
+    kind = data[at:at + 1]
+    if kind == b"i":
+        end = data.index(b"e", at)
+        return int(data[at + 1:end]), end + 1
+    if kind in (b"l", b"d"):
+        values, at = [], at + 1
+        while data[at:at + 1] != b"e":
+            value, at = decode(data, at)
+            values.append(value)
+            if kind == b"d" and value == b"info" and len(values) % 2:
+                # The hash is made from these exact bytes.
+                start = at
+                info, at = decode(data, at)
+                values.append({**info, "raw": data[start:at]})
+        return (values if kind == b"l" else dict(zip(values[::2], values[1::2]))), at + 1
+    colon = data.index(b":", at)
+    end = colon + 1 + int(data[at:colon])
+    if end > len(data):
+        raise ValueError("cut off")
+    return data[colon + 1:end], end
+
+
+def read_torrent(data):
+    """Name, size and hash. The last two are None for the rare v2-only torrents."""
+    try:
+        info = decode(data)[0][b"info"]
+        name = info[b"name"].decode(errors="replace")
+        if b"pieces" not in info:
+            return name, None, None
+        size = info.get(b"length") or sum(file[b"length"] for file in info[b"files"])
+        return name, size, hashlib.sha1(info["raw"]).hexdigest()
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise Problem("This isn't a valid .torrent file.") from None
+
+
+# The conversation
+
+def show_list(message=None):
+    found = films()
+    if not found:
+        return say(f"There are no films in Jellyfin. {amount(free())} free.", message=message)
+    text = f"{amount(free())} free. Which film do you want to delete?"
+    if len(found) > MOST:
+        text += f"\nThese are the {MOST} largest."
+    say(
+        text,
+        [button(f"{film['name']}, {amount(film['size'])}{film['note']}", f"ask:{film['id']}") for film in found[:MOST]],
+        message,
+    )
+
+
+def pick(film_id):
+    """The film and its torrents, and the other films those torrents hold."""
+    found = films()
+    film = next((film for film in found if film["id"] == film_id), None)
+    if not film:
+        raise Problem("This film isn't in Jellyfin anymore.")
+    torrents = torrents_of(film)
+    others = [
+        other
+        for other in found
+        if other is not film
+        and any(inside(file, torrent) for file in other["files"] for torrent in torrents)
+    ]
+    return film, others, torrents
+
+
+def ask(film_id, message):
+    film, others, torrents = pick(film_id)
+    text = f"Delete {film['name']}?"
+    if others:
+        text += "\n\nThey were downloaded together, so this also deletes:\n"
+        text += "\n".join(other["name"] for other in others)
+    size = film["size"] + sum(other["size"] for other in others)
+    text += f"\n\nThis frees {amount(size)} and can't be undone."
+    for torrent in torrents:
+        # Private sites want a minimum, so this shows if it is too soon.
+        text += f"\n\nShared for {duration(torrent['seeding_time'])}, ratio {max(torrent['ratio'], 0):.2f}."
+        text += " Deleting also stops sharing it."
+    # How many films the question was about, so the answer can't cover more.
+    data = f"del:{film['id']}:{int(time.time())}:{len(others)}"
+    say(text, [button("Delete", data), button("Cancel", "list")], message)
+
+
+def delete(film_id, asked, expected, message):
+    if time.time() - int(asked) > CONFIRM:
+        return ask(film_id, message)
+    film, others, torrents = pick(film_id)
+    if len(others) != int(expected):
+        return ask(film_id, message)
+    doomed = [film, *others]
+    playing = {session.get("NowPlayingItem", {}).get("Id") for session in jellyfin("/Sessions")}
+    if playing & {each["id"] for each in doomed}:
+        raise Problem(f"{film['name']} is being watched right now.")
+
+    say(f"Deleting {film['name']}...", message=message)
+    log("Deleting:", ", ".join(each["name"] for each in doomed))
+    files = [file for each in doomed for file in each["files"]]
+    if torrents:
+        qbittorrent("torrents/delete", hashes="|".join(t["hash"] for t in torrents), deleteFiles="true")
+        wait_until_gone(files)
+    # Also removes what qBittorrent leaves behind, such as added subtitles.
+    for each in doomed:
+        try:
+            jellyfin(f"/Items/{each['id']}", "DELETE")
+        except Problem:
+            pass  # checked below. Without files, Jellyfin drops the film by itself.
+    if left := wait_until_gone(files):
+        log("Still there:", left)
+        raise Problem(f"{film['name']} couldn't be deleted completely. Check it in Jellyfin.")
+    scan_library()
+    names = "\n".join(each["name"] for each in doomed)
+    say(f"Deleted:\n{names}\n\n{amount(free())} free.", [button("Delete another film", "list")], message)
+
+
+def add(document):
+    if not document.get("file_name", "").lower().endswith(".torrent"):
+        raise Problem("I can only use .torrent files.")
+    if document.get("file_size", 0) > LARGEST_TORRENT:
+        raise Problem("This file is too large for a .torrent file.")
+    data = attachment(document["file_id"])
+    name, size, code = read_torrent(data)
+    torrents = qbittorrent.torrents()
+    if known := next((torrent for torrent in torrents if torrent["hash"] == code), None):
+        return say(f"Already in qBittorrent, {known['progress']:.0%} done:\n{name}")
+
+    space = [button("Free up space", "free")]
+    if size and size > free():
+        return say(
+            f"Not enough space, so I didn't add it:\n{name}\n\n"
+            f"It needs {amount(size)}, and {amount(free())} is free. Free up space, then send it again.",
+            space,
+        )
+    if qbittorrent("torrents/add", data) != "Ok.":
+        raise Problem(f"qBittorrent didn't accept it:\n{name}")
+    log("Added:", name)
+    note, low = "", False
+    if size:
+        # What the other downloads still need counts too.
+        left = free() - size - sum(torrent["amount_left"] for torrent in torrents)
+        low = left < LOW * 1e9
+        note = f"About {amount(left)} will be free afterwards." if left > 0 else (
+            "The disk will be full before all downloads are finished."
+        )
+    text = f"Downloading:\n{short(name)}\n" + (f"{amount(size)}\n" if size else "")
+    message = say(f"{text}\n{note}", progress_buttons(code, low) if code else space if low else ())
+    if code:
+        watched["messages"][code] = {"id": message, "name": short(name), "note": note, "low": low}
+        save_watched()
+
+
+# Downloads
+
+def load_watched():
+    try:
+        return json.loads(WATCHED.read_text())
+    except (OSError, ValueError):
+        return {"messages": {}, "told": []}
+
+
+def save_watched():
+    new = WATCHED.with_suffix(".new")
+    new.write_text(json.dumps(watched))
+    new.replace(WATCHED)
+
+
+# "messages": the messages that show progress, by torrent. "told": the torrents
+# that were reported as stuck.
+watched = load_watched()
+known = set()  # torrents at the last check
+idle = {}  # bytes a torrent had, and since when
+shown = {}  # last text of a message, to change it only when needed
+
+
+def progress(torrent):
+    """A bar, and a line about how it is going."""
+    done = torrent["progress"]
+    blocks = int(done * 10)
+    state = torrent["state"]
+    if state in ("pausedDL", "stoppedDL"):
+        now = "paused"
+    elif state in ("queuedDL", "allocating"):
+        now = "waiting for its turn"
+    elif state.startswith("checking"):
+        now = "checking files"
+    elif state in ("error", "missingFiles"):
+        now = "stopped by an error, see qBittorrent"
+    elif torrent["dlspeed"] < 10_000:
+        now = "waiting for data"
+    else:
+        speed = torrent["dlspeed"]
+        now = f"{speed / 1e6:.1f} MB/s" if speed >= 1e6 else f"{speed / 1e3:.0f} KB/s"
+        if 0 < torrent["eta"] < 8640000:  # qBittorrent's "never"
+            now += f", about {duration(torrent['eta'])} left"
+    # Rounded down, so 100% means finished.
+    return (
+        f"{'▓' * blocks}{'░' * (10 - blocks)} {int(done * 100)}%\n"
+        f"{amount(torrent['completed'])} of {amount(torrent['size'])}, {now}"
+    )
+
+
+def show_downloads(message=None):
+    active = [torrent for torrent in qbittorrent.torrents() if torrent["progress"] < 1]
+    text = "\n\n".join(f"{short(torrent['name'])}\n{progress(torrent)}" for torrent in active[:MOST])
+    say(text or "Nothing is downloading.", [button("Refresh", "downloads")] if active else (), message)
+
+
+def check_downloads():
+    """Updates the progress messages and looks for stuck downloads."""
+    torrents = {torrent["hash"]: torrent for torrent in qbittorrent.torrents()}
+    if known - set(torrents):  # deleted, here or in qBittorrent
+        scan_library()
+    known.clear()
+    known.update(torrents)
+    before = json.dumps(watched)
+    try:
+        for code, message in list(watched["messages"].items()):
+            update_message(code, message, torrents.get(code))
+        for code in {*idle, *watched["told"]} - set(torrents):
+            idle.pop(code, None)
+            if code in watched["told"]:
+                watched["told"].remove(code)
+        for code, torrent in torrents.items():
+            check_stuck(code, torrent)
+    finally:
+        if json.dumps(watched) != before:
+            save_watched()
+
+
+def progress_buttons(code, low):
+    return [button("Refresh", f"progress:{code}")] + ([button("Free up space", "free")] if low else [])
+
+
+def refresh(code):
+    """Updates one progress message now. The finished ones have no button."""
+    if message := watched["messages"].get(code):
+        found = [torrent for torrent in qbittorrent.torrents() if torrent["hash"] == code]
+        update_message(code, message, found[0] if found else None)
+        save_watched()
+
+
+def update_message(code, message, torrent):
+    buttons = ()
+    if not torrent:
+        text = f"Removed:\n{message['name']}"
+    elif torrent["progress"] >= 1:
+        text = f"Downloaded:\n{message['name']}\n{amount(torrent['size'])}"
+    else:
+        text = f"Downloading:\n{message['name']}\n{progress(torrent)}\n\n{message['note']}"
+        buttons = progress_buttons(code, message["low"])
+    if shown.get(code) != text:
+        try:
+            say(text, buttons, message["id"])
+        except urllib.error.HTTPError as error:
+            if error.code != 400:
+                raise
+            torrent = None  # the message was deleted
+        shown[code] = text
+    if not torrent or torrent["progress"] >= 1:
+        del watched["messages"][code]
+        shown.pop(code, None)
+
+
+def check_stuck(code, torrent):
+    # Not while it is paused, queued or being checked.
+    trying = torrent["state"] in ("downloading", "forcedDL", "stalledDL", "metaDL", "forcedMetaDL")
+    # This clock stands still while the laptop sleeps.
+    now = time.monotonic()
+    had, since = idle.get(code, (None, now))
+    if not trying or had != torrent["completed"]:
+        idle[code] = (torrent["completed"], now)
+        if code in watched["told"] and (had is not None or not trying):
+            watched["told"].remove(code)
+    elif now - since > STUCK and code not in watched["told"]:
+        say(
+            f"Stuck download:\n{short(torrent['name'])}\n{int(torrent['progress'] * 100)}% done, "
+            f"no data for {duration(STUCK)}.",
+            [button("Remove it", f"drop:{code}"), button("Keep waiting", f"keep:{code}")],
+        )
+        watched["told"].append(code)
+        log("Stuck:", torrent["name"])
+
+
+def unfinished(code):
+    torrent = next((torrent for torrent in qbittorrent.torrents() if torrent["hash"] == code), None)
+    if not torrent:
+        raise Problem("This download isn't in qBittorrent anymore.")
+    if torrent["progress"] >= 1:
+        raise Problem(f"{short(torrent['name'])} is finished by now, so I kept it.")
+    return torrent
+
+
+def keep(code, message):
+    say(f"Still waiting for:\n{short(unfinished(code)['name'])}", message=message)
+
+
+def drop(code, message):
+    torrent = unfinished(code)
+    say(
+        f"Remove this download?\n{torrent['name']}\n\n"
+        f"This deletes the {amount(torrent['completed'])} it has so far.",
+        [button("Remove", f"rm:{code}:{int(time.time())}"), button("Keep waiting", f"keep:{code}")],
+        message,
+    )
+
+
+def remove(code, asked, message):
+    if time.time() - int(asked) > CONFIRM:
+        return drop(code, message)
+    torrent = unfinished(code)
+    log("Removing:", torrent["name"])
+    qbittorrent("torrents/delete", hashes=code, deleteFiles="true")
+    say(f"Removed:\n{short(torrent['name'])}", message=message)
+
+
+def wait_until_gone(files):
+    for _ in range(30):
+        files = [file for file in files if os.path.exists(file)]
+        if not files:
+            break
+        time.sleep(1)
+    return files
+
+
+def handle(update):
+    action = None
+    press = update.get("callback_query")
+    message = press.get("message", {}) if press else update.get("message", {})
+    sender = (press or message).get("from", {})
+    if str(sender.get("id")) != CHAT or str(message.get("chat", {}).get("id")) != CHAT:
+        return  # somebody else who found the bot
+
+    here = message["message_id"] if press else None
+    try:
+        if press:
+            try:
+                telegram("answerCallbackQuery", callback_query_id=press["id"])
+            except urllib.error.HTTPError:
+                pass  # too old, only the loading animation is affected
+            action, *rest = press.get("data", "").split(":")
+            if action == "list":
+                show_list(here)
+            elif action == "free":
+                show_list()  # keeps the message it belongs to
+            elif action == "downloads":
+                show_downloads(here)
+            elif action == "progress":
+                refresh(*rest)
+            elif action == "keep":
+                keep(*rest, here)
+            elif action == "drop":
+                drop(*rest, here)
+            elif action == "rm":
+                remove(*rest, here)
+            elif action == "ask":
+                ask(*rest, here)
+            elif action == "del":
+                delete(*rest, here)
+        elif "document" in message:
+            add(message["document"])
+        elif message.get("text", "").split("@")[0] == "/delete":
+            show_list()
+        elif message.get("text", "").split("@")[0] == "/downloads":
+            show_downloads()
+        else:
+            say(
+                "Send me a .torrent file to download it.\n"
+                "/downloads shows what is downloading.\n"
+                "/delete removes a film."
+            )
+    except Problem as problem:
+        say(str(problem), [button("Show films", "list")] if press and action in ("ask", "del") else (), here)
+
+
+def check_disk():
+    space = free() / 1e9
+    if SENT.exists():
+        if space >= OK:
+            SENT.unlink()
+            log(f"{space:.1f} GB free, armed again")
+    elif space < LOW:
+        say(f"Disk almost full\n{amount(free())} free", [button("Free up space", "free")])
+        # Only now, so without a connection it tries again.
+        SENT.touch()
+        log(f"{space:.1f} GB free, alert sent")
+
+
+def main():
+    if not TOKEN or not CHAT:
+        sys.exit("Telegram is not set up. Run: ./notify/telegram-setup.py")
+    threading.Thread(target=default_subtitles.run, args=(log, QBittorrent().files), daemon=True).start()
+    offset = 0
+    ready = False
+    due = 0  # when to look at the downloads again
+    while True:
+        try:
+            check_disk()
+            if not ready:
+                telegram(
+                    "setMyCommands",
+                    commands=[
+                        {"command": "downloads", "description": "Show what is downloading"},
+                        {"command": "delete", "description": "Remove a film"},
+                    ],
+                    scope={"type": "chat", "chat_id": CHAT},
+                )
+                ready = True
+            if time.monotonic() >= due:
+                due = time.monotonic() + UPDATE
+                try:
+                    check_downloads()
+                except Problem:
+                    pass  # qBittorrent is stopped, for example
+            # Waits for something to happen, shorter while there is progress to show.
+            updates = telegram(
+                "getUpdates",
+                offset=offset,
+                timeout=UPDATE if watched["messages"] else 50,
+                allowed_updates=["message", "callback_query"],
+            )
+        except (OSError, ValueError) as error:
+            log("Telegram:", error)
+            time.sleep(15)
+            continue
+        for update in updates:
+            offset = update["update_id"] + 1  # never twice, even if it fails
+            try:
+                handle(update)
+            except Exception as error:  # one bad message shouldn't stop the bot
+                log("Failed:", type(error).__name__, error)
+
+
+if __name__ == "__main__":
+    main()

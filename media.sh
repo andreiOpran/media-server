@@ -4,8 +4,9 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 usage() {
-  echo "Usage: ./media.sh start|stop|status [jellyfin] [qbittorrent] [glances] [homepage]" >&2
+  echo "Usage: ./media.sh start|stop|status [jellyfin] [qbittorrent] [telegram-bot] [glances] [homepage]" >&2
   echo "No names means all of them." >&2
+  echo "       ./media.sh friend rules|add|list|remove" >&2
   exit 2
 }
 
@@ -21,10 +22,11 @@ check() {
 [[ $# -ge 1 ]] || usage
 action=$1
 shift
+[[ $action != friend ]] || exec ./friend.py "$@"
 for name in "$@"; do
-  case $name in jellyfin | qbittorrent | glances | homepage) ;; *) usage ;; esac
+  case $name in jellyfin | qbittorrent | telegram-bot | glances | homepage) ;; *) usage ;; esac
 done
-[[ $# -gt 0 ]] || set -- jellyfin qbittorrent glances homepage
+[[ $# -gt 0 ]] || set -- jellyfin qbittorrent telegram-bot glances homepage
 
 case $action in
   start) docker compose up -d "$@" ;;
