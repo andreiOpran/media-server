@@ -8,6 +8,7 @@
 /homepage/config/*
 !/homepage/config/bookmarks.yaml
 !/homepage/config/custom.css
+!/homepage/config/custom.js
 !/homepage/config/services.yaml
 !/homepage/config/settings.yaml
 !/homepage/config/widgets.yaml

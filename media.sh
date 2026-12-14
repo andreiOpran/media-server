@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 usage() {
-  echo "Usage: ./media.sh start|stop|status [jellyfin] [qbittorrent] [homepage]" >&2
+  echo "Usage: ./media.sh start|stop|status [jellyfin] [qbittorrent] [glances] [homepage]" >&2
   echo "No names means all of them." >&2
   exit 2
 }
@@ -22,9 +22,9 @@ check() {
 action=$1
 shift
 for name in "$@"; do
-  case $name in jellyfin | qbittorrent | homepage) ;; *) usage ;; esac
+  case $name in jellyfin | qbittorrent | glances | homepage) ;; *) usage ;; esac
 done
-[[ $# -gt 0 ]] || set -- jellyfin qbittorrent homepage
+[[ $# -gt 0 ]] || set -- jellyfin qbittorrent glances homepage
 
 case $action in
   start) docker compose up -d "$@" ;;
@@ -38,6 +38,7 @@ case $action in
       case $name in
         jellyfin) check "$name" http://localhost:8096/health ;;
         qbittorrent) check "$name" http://localhost:18080/ ;;
+        glances) check "$name" http://localhost:61208/api/4/status ;;
         homepage) check "$name" "http://localhost:${port:-18000}/api/healthcheck" ;;
       esac
     done

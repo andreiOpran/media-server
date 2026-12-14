@@ -1,26 +1,435 @@
-/* Only what settings.yaml can't do: page width, stat tiles and block text size. */
+/* Film poster look: films take turns at the top of the page (built by
+   custom.js), then the server stats, then the services.
+   Stats are targeted by position, in the order of widgets.yaml:
+   1 title, 2 CPU, 3 RAM, 4 temperature, 5 uptime (next to the title),
+   6 disk. */
 
-#inner_wrapper > .container {
-  max-width: 56rem;
+@font-face {
+  font-family: "Sofia Sans";
+  src: url("/fonts/sofia-sans.woff2") format("woff2");
+  font-weight: 1 1000;
+  font-display: swap;
 }
 
-/* Stat tiles: two per row on a phone, four on wider screens.
-   The title and the last tile (disk) span the full width. */
+/* Accented letters outside Western European, such as Romanian ones. */
+@font-face {
+  font-family: "Sofia Sans";
+  src: url("/fonts/sofia-sans-ext.woff2") format("woff2");
+  font-weight: 1 1000;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C0;
+}
+
+@font-face {
+  font-family: "Sofia Sans Extra Condensed";
+  src: url("/fonts/sofia-sans-extra-condensed.woff2") format("woff2");
+  font-weight: 1 1000;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Sofia Sans Extra Condensed";
+  src: url("/fonts/sofia-sans-extra-condensed-ext.woff2") format("woff2");
+  font-weight: 1 1000;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C0;
+}
+
+@font-face {
+  font-family: "Limelight";
+  src: url("/fonts/limelight.woff2") format("woff2");
+  font-display: swap;
+}
+
+/* Declared as a colour, so it can fade from one film to the next. */
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #d5c6b8;
+}
+
+/* How far the film picture fades out at the top while the page is pulled down. */
+@property --pull-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* Fades at the ends of the row of posters. */
+@property --fade-left {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-right {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+:root.dark {
+  --bg-color: 21 13 10;
+  --ink: #f3e9dc;
+  --ink-soft: #c0b3a7;
+  --line: rgb(243 233 220 / 0.2);
+  /* Neutral, unless custom.js finds a colour in the film on show. */
+  --accent: #d5c6b8;
+  --good: #6fcf97;
+  --bad: #ff5a47;
+  --gutter: 1.25rem;
+  /* Size of the page title. The icon and the uptime next to it follow. */
+  --title: clamp(1.25rem, 6.2vw, 1.875rem);
+  /* Same timing as FADE in custom.js, so colour and picture change together. */
+  transition: --accent 0.9s ease-in-out;
+}
+
+#inner_wrapper {
+  color: var(--ink);
+  font-family: "Sofia Sans", sans-serif;
+}
+
+#inner_wrapper > .container {
+  max-width: none;
+  height: auto;
+  min-height: 100%;
+}
+
+#inner_wrapper a:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+
+/* Films, built by custom.js */
+#films {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 15.5rem var(--gutter) 0;
+  text-align: center;
+}
+
+#films .backdrops {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 28rem;
+  /* Fades into the page at the bottom, and at the top during a pull. */
+  --pull-fade: calc(var(--pull-progress, 0) * 10rem);
+  --fade: linear-gradient(transparent, #000 var(--pull-fade), #000 var(--solid, 50%), transparent);
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
+  transition: --pull-fade 0.2s ease-out;
+}
+
+.pull-active #films .backdrops {
+  transition: none;
+}
+
+#films .backdrops > * {
+  background: rgb(var(--bg-color));
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 0;
+}
+
+/* Darkens the picture behind the page title and the film title. */
+#films .backdrops::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    rgb(var(--bg-color) / 0.85),
+    rgb(var(--bg-color) / 0.1) 28%,
+    rgb(var(--bg-color) / 0.6)
+  );
+}
+
+#films .feature {
+  position: relative;
+  width: 100%;
+}
+
+/* Same height for every film, so the page stays still when they change. */
+#films .title {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 7rem;
+}
+
+#films .title img {
+  max-width: 100%;
+  max-height: 100%;
+  filter: drop-shadow(0 2px 14px rgb(0 0 0 / 0.55));
+}
+
+/* Only for films without title art. */
+#films h2 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin: 0;
+  font: 800 3.25rem/1.05 "Sofia Sans Extra Condensed", sans-serif;
+  text-wrap: balance;
+  text-shadow: 0 2px 14px rgb(0 0 0 / 0.55);
+}
+
+/* Watch button, then year and length */
+#films .line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  margin-top: 0.9rem;
+}
+
+#films .watch {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 1rem 0.45rem 0.75rem;
+  border-radius: 2px;
+  background: var(--accent);
+  color: rgb(var(--bg-color));
+  font-weight: 700;
+}
+
+#films .watch::before,
+#films .arrow::before {
+  content: "";
+  width: 1.125rem;
+  height: 1.125rem;
+  background: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+#films .watch { --icon: url("/icons/play.svg"); }
+#films .arrow.left { --icon: url("/icons/chevron-left.svg"); }
+#films .arrow.right { --icon: url("/icons/chevron-right.svg"); }
+
+#films .facts {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+/* Four posters fit. With more, half of the next one shows and the edges fade. */
+#films .carousel {
+  --shown: 4;
+  --gap: 0.5rem;
+  position: relative;
+  width: 100%;
+}
+
+#films .carousel.long {
+  --shown: 4.5;
+}
+
+#films .shelf {
+  --fade-left: 0px;
+  --fade-right: 0px;
+  --fade: linear-gradient(
+    90deg,
+    transparent,
+    #000 var(--fade-left),
+    #000 calc(100% - var(--fade-right)),
+    transparent
+  );
+  display: flex;
+  gap: var(--gap);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
+  transition: --fade-left 0.2s, --fade-right 0.2s;
+}
+
+#films .more-left .shelf {
+  --fade-left: 4rem;
+}
+
+#films .more-right .shelf {
+  --fade-right: 4rem;
+}
+
+#films .arrow {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 2px;
+  background: rgb(var(--bg-color) / 0.75);
+  color: var(--ink);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+#films .arrow:hover {
+  background: rgb(var(--bg-color));
+}
+
+#films .arrow.left {
+  left: 0;
+}
+
+#films .arrow.right {
+  right: 0;
+}
+
+#films .carousel:not(.more-left) .arrow.left,
+#films .carousel:not(.more-right) .arrow.right {
+  display: none;
+}
+
+/* Swiping is easier on a touch screen. */
+@media (hover: none) and (pointer: coarse) {
+  #films .arrow {
+    display: none;
+  }
+}
+
+#films .shelf button {
+  position: relative;
+  flex: 0 0 calc((100% - (var(--shown) - 1) * var(--gap)) / var(--shown));
+  padding: 0 0 0.625rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* A film without a poster shows its name instead. */
+#films .shelf button:not(:has(img)) {
+  border: solid var(--line);
+  border-width: 1px 1px 0;
+}
+
+#films .shelf img {
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  filter: brightness(0.55);
+  transition: filter 0.3s;
+}
+
+#films .shelf :is([aria-pressed="true"], :hover) img {
+  filter: none;
+}
+
+/* Marks the film shown above. */
+#films .shelf [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 0.25rem;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+#films button:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: -3px;
+}
+
+/* No films in the library yet. */
+#films.empty {
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  min-height: 0;
+  padding-top: 5rem;
+  text-align: left;
+}
+
+#films.empty p {
+  max-width: 34rem;
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+/* Page title, over the picture */
+#widgets-wrap > .information-widget-greeting {
+  position: absolute;
+  z-index: 20;
+  top: 1.1rem;
+  left: var(--gutter);
+  margin: 0;
+}
+
+.information-widget-greeting span {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  margin: 0;
+  color: var(--ink);
+  font: 400 var(--title) / 1.2 "Limelight", "Sofia Sans", sans-serif;
+  white-space: nowrap;
+  text-shadow: 0 1px 8px rgb(0 0 0 / 0.7);
+}
+
+/* Lucide icons from homepage/icons, drawn in the accent colour. */
+.information-widget-greeting span::before,
+#widgets-wrap > :is(:nth-child(2), :nth-child(3), :nth-child(4), :nth-child(6)) > div:last-child::before,
+#widgets-wrap > :nth-child(5) div:has(> .resource-value)::before,
+#more-stats h3::before {
+  content: "";
+  flex: none;
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  background: var(--accent);
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+#widgets-wrap > :is(:nth-child(2), :nth-child(3), :nth-child(4), :nth-child(6)) > div:last-child,
+#more-stats h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.information-widget-greeting { --icon: url("/icons/clapperboard.svg"); }
+#widgets-wrap > :nth-child(2) { --icon: url("/icons/cpu.svg"); }
+#widgets-wrap > :nth-child(3) { --icon: url("/icons/memory-stick.svg"); }
+#widgets-wrap > :nth-child(4) { --icon: url("/icons/thermometer.svg"); }
+#widgets-wrap > :nth-child(5) { --icon: url("/icons/clock-arrow-up.svg"); }
+#widgets-wrap > :nth-child(6) { --icon: url("/icons/hard-drive.svg"); }
+#more-stats .server { --icon: url("/icons/server.svg"); }
+#more-stats .programs { --icon: url("/icons/chart-column.svg"); }
+#more-stats .network { --icon: url("/icons/network.svg"); }
+#more-stats .disk { --icon: url("/icons/hard-drive.svg"); }
+#more-stats .largest { --icon: url("/icons/film.svg"); }
+
+/* Stats: label, value, bar. Two per row on a phone. */
+#information-widgets {
+  /* Auto, so the title is placed against the whole page. */
+  z-index: auto;
+  margin: 0;
+  padding: 2rem var(--gutter) 1.75rem;
+  border: 0;
+}
+
+/* Room for the title when there is no film above. */
+#inner_wrapper > .container:not(:has(#films)) #information-widgets {
+  padding-top: 4rem;
+}
+
 #widgets-wrap {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
-}
-
-#widgets-wrap > .information-widget-greeting,
-#widgets-wrap > :nth-child(6) {
-  grid-column: 1 / -1;
-}
-
-#widgets-wrap > .information-widget-greeting {
-  justify-self: start;
-  margin-bottom: 0.5rem;
-  font-weight: 600;
+  gap: 1.4rem 1.25rem;
 }
 
 #widgets-wrap > #information-widgets-right:empty {
@@ -32,10 +441,6 @@
   flex-flow: column-reverse nowrap;
   justify-content: flex-end;
   align-self: stretch;
-  gap: 0.25rem;
-  padding: 0.75rem 0.875rem 0.875rem;
-  border-radius: 0.5rem;
-  background: rgb(var(--color-900) / 0.5);
 }
 
 #widgets-wrap > .widget-container:has(.information-widget-resource) > div {
@@ -43,8 +448,8 @@
   margin: 0;
   padding: 0;
   text-align: left;
-  font-size: 0.875rem;
-  color: rgb(var(--color-300));
+  font-size: 1rem;
+  color: var(--ink-soft);
 }
 
 .information-widget-resource {
@@ -66,93 +471,609 @@
   justify-content: flex-start;
   align-items: baseline;
   gap: 0.375rem;
-  font-size: 0.875rem;
+  font-size: 1rem;
+  color: var(--ink-soft);
 }
 
 .information-widget-resource .resource-value {
   padding: 0;
-  /* Shrinks on very narrow phones so value and unit stay on one line. */
-  font-size: clamp(1.25rem, 6.6vw, 1.625rem);
-  line-height: 2rem;
+  font: 700 2.625rem/1.1 "Sofia Sans Extra Condensed", sans-serif;
   white-space: nowrap;
-  font-weight: 600;
-  color: rgb(var(--color-50));
+  color: var(--ink);
 }
 
 .information-widget-resource .resource-usage {
-  height: 0.375rem;
-  margin-top: 0.375rem;
+  height: 0.5rem;
+  margin-top: 0.5rem;
+  border-radius: 2px;
+  background: var(--line);
 }
 
 .information-widget-resource .resource-usage > div {
   height: 100%;
-  background: #38bdf8;
+  border-radius: 2px;
+  background: var(--accent);
+  /* Homepage also fades the colour, which would trail behind --accent. */
+  transition-property: width;
 }
 
-/* CPU, temperature, uptime: the tile label already says it. */
+/* CPU, temperature, uptime: the label already says it. */
 #widgets-wrap > :is(:nth-child(2), :nth-child(4), :nth-child(5)) .resource-value + div {
   display: none;
 }
 
-/* Homepage's uptime bar only shows seconds of the current minute. */
+/* Disk: only what is free. The total is under "More stats". */
+.information-widget-resource > .expanded > div:nth-child(2) {
+  display: none;
+}
+
+/* Uptime has no maximum, so no bar: small text next to the page title.
+   The offset is the width of the icon and "Media Server", plus a gap. */
+#widgets-wrap > :nth-child(5) {
+  position: absolute;
+  z-index: 20;
+  top: 1.1rem;
+  left: calc(var(--gutter) + var(--title) * 8.85);
+}
+
+#widgets-wrap > :nth-child(5) > div:last-child,
 #widgets-wrap > :nth-child(5) .resource-usage {
   display: none;
 }
 
-/* Disk: free and total on one line, above the bar. */
-.information-widget-resource > .expanded {
-  flex-flow: row wrap;
+#widgets-wrap > :nth-child(5) .resource-value {
+  font: 400 1.125rem/1 "Sofia Sans", sans-serif;
+  text-shadow: 0 1px 8px rgb(0 0 0 / 0.7);
+}
+
+#widgets-wrap > :nth-child(5) .resource-value::before {
+  content: "up ";
+}
+
+#widgets-wrap > :nth-child(5) div:has(> .resource-value)::before {
+  /* Its bottom edge is the baseline, so a little lower centres it on the text. */
+  transform: translateY(0.14em);
+}
+
+/* Invisible, in the title's font: puts both on the same baseline. */
+#widgets-wrap > :nth-child(5) .resource-value::after {
+  content: "\200b";
+  font: 400 var(--title) / 1.2 "Limelight", "Sofia Sans", sans-serif;
+}
+
+/* More stats, built by custom.js */
+#more-stats {
+  padding: 0 var(--gutter) 1.75rem;
+}
+
+#more-stats > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: fit-content;
+  padding: 0.5rem 0;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+
+#more-stats > summary::-webkit-details-marker {
+  display: none;
+}
+
+#more-stats > summary:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+
+#more-stats > summary::after {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid var(--accent);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-25%) rotate(45deg);
+}
+
+#more-stats[open] > summary::after {
+  transform: translateY(25%) rotate(225deg);
+}
+
+#more-stats .problem {
+  margin: 0.5rem 0 0;
+  color: var(--bad);
+}
+
+#more-stats .blocks {
+  display: grid;
+  gap: 2rem;
+  padding-top: 1rem;
+}
+
+#more-stats h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+#more-stats .largest {
+  margin-top: 1.5rem;
+}
+
+#more-stats :is(.meter, .graph) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.3rem 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+#more-stats [hidden] {
+  display: none;
+}
+
+#more-stats .label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-soft);
+}
+
+#more-stats .value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#more-stats .bar {
+  grid-column: 1 / -1;
+  height: 0.375rem;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+#more-stats .fill {
+  width: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 1s;
+}
+
+#more-stats .graph svg {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 3.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+#more-stats .graph path {
+  fill: var(--accent);
+}
+
+/* Services */
+#layout-groups {
+  display: grid;
+  gap: 1.5rem;
+  margin: 0;
+  padding: 0.5rem var(--gutter) 1.5rem;
+}
+
+.services-group {
+  padding: 0;
+}
+
+.services-group > button {
+  display: none;
+}
+
+.services-list {
+  gap: 1rem;
+  margin: 0;
+}
+
+/* The "Data" group only feeds custom.js. */
+.services-group:has(.service[data-name="Films"]) {
+  display: none;
+}
+
+/* Light outline, header and numbers on top, streams or torrents below. From
+   the 5th row on, the rows scroll under the header and numbers. */
+.service-card,
+.service-card:hover {
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  /* Half a row shows at the end, as a hint that there is more. */
+  max-height: 19.5rem;
+  isolation: isolate;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: none;
+  box-shadow: none;
+  color: var(--ink);
+}
+
+.service-title,
+.service-container {
+  position: sticky;
+  z-index: 20; /* above the text in the rows (10) */
+  flex: none;
+  background: rgb(var(--bg-color));
+}
+
+.service-title {
+  top: 0;
+  z-index: 21; /* the status dot hangs over the numbers */
+  /* Closes the hairline that rounding can leave above the numbers. */
+  box-shadow: 0 2px 0 rgb(var(--bg-color));
+  align-items: center;
+  padding: 1rem 1rem 0;
+}
+
+.service-icon {
+  width: auto;
+  margin-right: 0.75rem;
+}
+
+/* Name on the left, port on the right. */
+.service-title-text > .service-name {
+  display: flex;
   align-items: baseline;
   justify-content: space-between;
-}
-
-.information-widget-resource > .expanded > div:nth-child(2) .resource-value {
-  font-size: 1rem;
-}
-
-/* Service cards */
-.services-group + .services-group {
-  margin-top: 1rem;
-}
-
-.service-name {
-  font-size: 1rem;
+  gap: 0.6rem;
+  padding: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--ink);
 }
 
 .service-description {
-  font-size: 0.875rem;
+  font-size: 1rem;
   font-weight: 400;
+  color: var(--ink-soft);
+}
+
+/* Status dot, as a badge on the corner of the 2rem icon. */
+.service-tags {
+  top: 2.375rem;
+  left: 2.375rem;
+  right: auto;
+  pointer-events: none;
+}
+
+.site-monitor-status {
+  padding: 0;
+  overflow: visible;
+}
+
+.site-monitor-status > div {
+  box-shadow: 0 0 0 3px rgb(var(--bg-color));
+}
+
+.site-monitor-status > .bg-emerald-500 {
+  background: var(--good);
+}
+
+.site-monitor-status > .bg-rose-500 {
+  background: var(--bad);
+}
+
+/* Label above the value, like the main stats. */
+.service-container {
+  top: 3rem; /* height of the title */
+  gap: 0.75rem 1.5rem;
+  flex-wrap: wrap;
+  width: auto;
+  /* Lies over the first row's line, so a line stays when the rows scroll. */
+  margin-bottom: -1px;
+  padding: 0.875rem 1rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+/* No rows: the card's own outline is the last line. */
+.service-container:last-child {
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
+.service-block {
+  flex: 0 1 auto;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  margin: 0;
+  padding: 0;
+  background: none;
+  white-space: nowrap;
 }
 
 .service-block-value {
-  font-size: 1rem;
+  font-size: 1.125rem;
+  font-weight: 700;
   font-variant-numeric: normal;
 }
 
 .service-block-label {
-  font-size: 0.75rem;
-  font-weight: 500;
+  font-size: 0.9375rem;
+  font-weight: 400;
   text-transform: none;
   letter-spacing: 0;
-  opacity: 0.8;
+  color: var(--ink-soft);
+  opacity: 1;
 }
 
-@media (max-width: 47.99rem) {
-  .service-container {
-    flex-wrap: wrap;
-  }
+/* Streams and torrents: one row each, at the bottom of the card. */
+.service-card > div:nth-child(n + 3) {
+  flex: none;
+  margin: 0;
+  padding: 0;
+}
 
-  .service-block {
-    flex-basis: 40%;
-  }
+.service-card .relative.h-5 {
+  align-items: center;
+  height: 2.5rem;
+  margin: 0;
+  padding: 0 1rem;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  color: var(--ink-soft);
+}
+
+.service-card .relative.h-5 > div:not(.absolute) {
+  margin-left: 0;
+  margin-right: 0;
+  padding-left: 0;
+}
+
+.service-card .relative.h-5 > .grow {
+  margin-right: 1rem;
+  color: var(--ink);
+}
+
+.service-card .relative.h-5 :is(div, span) {
+  font-size: 0.9375rem;
+  line-height: 1rem;
+}
+
+/* Text without progress, such as "No Active Streams". */
+.service-card .relative.h-5 > span {
+  position: static;
+  margin: 0;
+  line-height: calc(2.5rem - 1px); /* the row minus its line */
+}
+
+/* Progress runs along the line above the row. */
+.service-card .relative.h-5 > .absolute.h-5 {
+  top: -1px;
+  left: 0;
+  height: 3px;
+  margin: 0;
+  border-radius: 0;
+  background: var(--accent);
 }
 
 @media (min-width: 48rem) {
-  #widgets-wrap {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+  :root.dark {
+    --gutter: 3.5rem;
   }
 
-  .service-block-value {
-    font-size: 0.875rem;
+  #films {
+    flex: 1;
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 3rem;
+    min-height: 30rem;
+    padding-top: 5rem;
+    text-align: left;
+  }
+
+  /* Runs on behind the stats. */
+  #films .backdrops {
+    inset: 0 0 -8rem;
+    height: auto;
+    --solid: 45%;
+  }
+
+  #films .backdrops > * {
+    object-position: 50% 30%;
+  }
+
+  #films .backdrops::after {
+    background: linear-gradient(
+      90deg,
+      rgb(var(--bg-color) / 0.72),
+      rgb(var(--bg-color) / 0.12) 55%,
+      rgb(var(--bg-color) / 0.35)
+    );
+  }
+
+  #films .feature {
+    flex: 0 1 31rem;
+  }
+
+  #films .title {
+    justify-content: flex-start;
+    height: 12rem;
+  }
+
+  #films h2 {
+    font-size: 5.5rem;
+  }
+
+  #films .line {
+    justify-content: flex-start;
+    margin-top: 1.1rem;
+  }
+
+  #films .carousel {
+    --gap: 0.75rem;
+    flex: 0 1 35rem;
+    min-width: 0;
+  }
+
+  #widgets-wrap > :is(.information-widget-greeting, :nth-child(5)) {
+    top: 1.65rem;
+  }
+
+  #more-stats {
+    position: relative;
+    z-index: 1;
+  }
+
+  #more-stats .blocks {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2rem 2.5rem;
+  }
+
+  #information-widgets {
+    position: static;
+    padding-top: 2.25rem;
+    padding-bottom: 2.25rem;
+  }
+
+  #widgets-wrap {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.5rem 2.5rem;
+  }
+
+  /* Above the part of the picture that runs on below the film. Not on
+     #widgets-wrap: the page title would then be placed against it. */
+  #widgets-wrap > .widget-container {
+    z-index: 1;
+  }
+
+  #layout-groups {
+    position: relative;
+    z-index: 1;
+    padding-bottom: 2.5rem;
+  }
+
+  /* Lines up with the stats above. */
+  .services-list {
+    align-items: start;
+    column-gap: 2.5rem;
+  }
+
+  /* Same height as a card with one row, so the two match when idle. */
+  .service-card,
+  .service-card:hover {
+    min-height: 10.625rem;
+  }
+}
+
+/* Four blocks, under the four main stats. */
+@media (min-width: 64rem) {
+  #more-stats .blocks {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Refresh button: moved from the footer to the top right corner. */
+#revalidate {
+  position: absolute;
+  /* Above the header (20), below the search dialog (40). */
+  z-index: 30;
+  top: 1.1rem;
+  right: calc(var(--gutter) - 0.5rem);
+  margin: 0;
+}
+
+/* The icon itself takes the click, so it fills the whole button. */
+#revalidate svg {
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0.5rem;
+  border-radius: 2px;
+  color: var(--ink);
+  transition: background-color 0.15s;
+}
+
+#revalidate svg:hover {
+  background: rgb(var(--bg-color) / 0.6);
+}
+
+/* Phones and tablets pull down to refresh instead. */
+@media (hover: none) and (pointer: coarse) {
+  #revalidate {
+    display: none;
+  }
+}
+
+/* The footer is empty now. */
+#footer {
+  margin: 0;
+  padding: 0;
+}
+
+#version {
+  display: none;
+}
+
+/* Pull to refresh: custom.js sets --pull and --pull-progress. */
+#__next {
+  overflow: hidden;
+}
+
+/* Keeps Android's own pull to refresh from firing too. */
+#inner_wrapper {
+  overscroll-behavior-y: contain;
+}
+
+/* No transform at rest: it would break position: fixed inside the page. */
+:is(.pull-active, .pull-refreshing) #page_wrapper {
+  transform: translateY(var(--pull, 0));
+}
+
+#page_wrapper {
+  transition: transform 0.2s ease-out;
+}
+
+#pull-refresh {
+  position: fixed;
+  z-index: 30;
+  top: -2.75rem;
+  left: calc(50% - 0.875rem);
+  width: 1.75rem;
+  height: 1.75rem;
+  pointer-events: none;
+  opacity: var(--pull-progress, 0);
+  transform: translateY(var(--pull, 0));
+  transition: transform 0.2s ease-out, opacity 0.2s ease-out;
+}
+
+.pull-active :is(#page_wrapper, #pull-refresh) {
+  transition: none;
+}
+
+#pull-refresh svg {
+  display: block;
+  transform: rotate(calc(var(--pull-progress, 0) * 270deg - 90deg));
+}
+
+/* The arc grows while pulling and is longest when letting go refreshes. */
+#pull-refresh circle {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: calc(var(--pull-progress, 0) * 75) 100;
+}
+
+.pull-refreshing #pull-refresh svg {
+  animation: pull-refresh-spin 0.8s linear infinite;
+}
+
+@keyframes pull-refresh-spin {
+  from {
+    transform: rotate(180deg);
+  }
+  to {
+    transform: rotate(540deg);
   }
 }

@@ -1,6 +1,6 @@
 title: Media Server
 theme: dark
-color: slate
+color: stone
 headerStyle: clean
 cardStyle: hairline
 blockStyle: refined
@@ -12,9 +12,5 @@ target: _self
 # Rows collapse to a single column on narrow screens.
 layout:
   Media:
-    style: row
-    columns: 2
-    useEqualHeights: true
-  System:
     style: row
     columns: 2

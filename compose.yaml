@@ -42,6 +42,44 @@ services:
     stop_grace_period: 2m
     restart: unless-stopped
 
+  # Feeds "More stats" on the dashboard. Only reachable from this machine: its
+  # API has no login and shows full command lines.
+  glances:
+    image: nicolargo/glances:4.5.10
+    container_name: glances
+    # Glances only measures when asked. Asking for the network every 5 seconds
+    # gives the graphs a history to show.
+    command:
+      - sh
+      - -c
+      - >-
+        (while sleep 5; do wget -qO /dev/null http://127.0.0.1:61208/api/4/network; done) &
+        exec /venv/bin/python -m glances $$GLANCES_OPT
+    user: "1000:1000"
+    network_mode: host
+    pid: host
+    environment:
+      TZ: Europe/Bucharest
+      # User 1000 has no name in the image, and Glances wants one.
+      USER: glances
+      HOME: /tmp
+      GLANCES_OPT: >-
+        -C /etc/glances/glances.conf -w -B 127.0.0.1 -p 61208 --disable-webui --disable-check-update
+        --sort-processes memory_percent
+        --disable-plugin all
+        --enable-plugin memswap,gpu,sensors,network,processcount,processlist,programlist
+    volumes:
+      - ./glances:/etc/glances:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    restart: unless-stopped
+
   homepage:
     image: ghcr.io/gethomepage/homepage:v2.10.0
     container_name: homepage
@@ -61,6 +99,9 @@ services:
       LOG_TARGETS: stdout
     volumes:
       - ./homepage/config:/app/config
+      # Used by custom.css.
+      - ./homepage/fonts:/app/public/fonts:ro
+      - ./homepage/icons:/app/public/icons:ro
       # Only so the disk widget can read free space.
       - /srv/media:/srv/media:ro
     restart: unless-stopped

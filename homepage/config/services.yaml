@@ -31,8 +31,53 @@
           fields: ["leech", "download", "seed", "upload"]
           enableLeechProgress: true
 
-- System:
-    - Tailscale:
-        icon: tailscale-light.png
-        href: https://login.tailscale.com/admin/machines
-        description: Manage devices and access
+# Not shown as cards. custom.js reads these through Homepage, so the Jellyfin
+# key stays on the server and Glances stays closed to the network. The answers
+# are public to anyone who can open the dashboard: don't add Glances'
+# processlist here, it contains full command lines.
+- Data:
+    - Films:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:8096/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=DateCreated&SortOrder=Descending&Limit=20
+          headers: &jellyfin
+            Authorization: MediaBrowser Token="{{HOMEPAGE_VAR_JELLYFIN_KEY}}"
+          refreshInterval: &rarely 3600000
+          mappings: &none []
+    - Sizes:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:8096/Items?Recursive=true&IncludeItemTypes=Movie,Episode&Fields=MediaSources&EnableImages=false
+          headers: *jellyfin
+          refreshInterval: *rarely
+          mappings: *none
+    - Swap:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:61208/api/4/memswap
+          refreshInterval: *rarely
+          mappings: *none
+    - GPU:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:61208/api/4/gpu
+          refreshInterval: *rarely
+          mappings: *none
+    - Sensors:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:61208/api/4/sensors
+          refreshInterval: *rarely
+          mappings: *none
+    - Network:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:61208/api/4/network/history/160
+          refreshInterval: *rarely
+          mappings: *none
+    - Programs:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:61208/api/4/programlist/top/12
+          refreshInterval: *rarely
+          mappings: *none
