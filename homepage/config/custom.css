@@ -262,30 +262,47 @@
   --fade-right: 4rem;
 }
 
+/* Next to the posters, never on them, and as tall as they are, so easy to hit. */
 #films .arrow {
+  --width: 2.75rem;
   position: absolute;
-  top: 50%;
+  top: 0;
+  bottom: 0.625rem; /* the marker under the posters */
   display: grid;
   place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 2px;
-  background: rgb(var(--bg-color) / 0.75);
+  width: var(--width);
   color: var(--ink);
   cursor: pointer;
-  transform: translateY(-50%);
+  filter: drop-shadow(0 0 2px rgb(0 0 0 / 0.7)) drop-shadow(0 1px 8px rgb(0 0 0 / 0.7));
+}
+
+#films .arrow::before {
+  width: 1.75rem;
+  height: 1.75rem;
+  transition: transform 0.15s;
 }
 
 #films .arrow:hover {
-  background: rgb(var(--bg-color));
+  color: var(--accent);
 }
 
 #films .arrow.left {
-  left: 0;
+  right: 100%;
 }
 
 #films .arrow.right {
-  right: 0;
+  left: 100%;
+}
+
+/* Leans towards the posters it brings. */
+@media (prefers-reduced-motion: no-preference) {
+  #films .arrow.left:hover::before {
+    transform: translateX(-0.2rem);
+  }
+
+  #films .arrow.right:hover::before {
+    transform: translateX(0.2rem);
+  }
 }
 
 #films .carousel:not(.more-left) .arrow.left,
@@ -293,10 +310,21 @@
   display: none;
 }
 
+/* In a narrow window the page margin is too small for an arrow. */
+@media (max-width: 47.99rem) {
+  #films .carousel.long {
+    width: calc(100% - 3rem);
+  }
+}
+
 /* Swiping is easier on a touch screen. */
 @media (hover: none) and (pointer: coarse) {
   #films .arrow {
     display: none;
+  }
+
+  #films .carousel.long {
+    width: 100%;
   }
 }
 
@@ -847,7 +875,55 @@
   line-height: calc(2.5rem - 1px); /* the row minus its line */
 }
 
+/* Unfinished films, added by custom.js. Same rows, below what is playing. */
+.service-card > .unfinished {
+  order: 1;
+}
+
+.service-card:has(> .unfinished) .relative.h-5:has(> span:only-child) {
+  display: none; /* "No Active Streams" */
+}
+
+.unfinished a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  height: 2.5rem;
+  padding: 0 1rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.unfinished .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.unfinished a:hover .name {
+  text-decoration: underline;
+}
+
+.unfinished a:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -3px;
+}
+
+.unfinished .left {
+  flex: none;
+}
+
 /* Progress runs along the line above the row. */
+.unfinished .progress {
+  position: absolute;
+}
+
+.unfinished .progress,
 .service-card .relative.h-5 > .absolute.h-5 {
   top: -1px;
   left: 0;
@@ -956,7 +1032,6 @@
 
   /* Lines up with the stats above. */
   .services-list {
-    align-items: start;
     column-gap: 2.5rem;
   }
 
@@ -964,6 +1039,18 @@
   .service-card,
   .service-card:hover {
     min-height: 10.625rem;
+  }
+
+  /* Always as tall as the qBittorrent card next to it. Rows that don't fit
+     scroll. */
+  .service[data-name="Jellyfin"] {
+    position: relative;
+  }
+
+  .service[data-name="Jellyfin"] > .service-card {
+    position: absolute;
+    inset: 0;
+    max-height: none;
   }
 }
 

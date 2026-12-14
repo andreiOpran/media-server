@@ -1,4 +1,4 @@
-// Adds the films and "More stats" to the page. Their data comes through
+// Adds the films, "More stats" and the unfinished films to the page. Their data comes through
 // Homepage, from the hidden "Data" group in services.yaml.
 async function homepageData(name) {
   const response = await fetch(`/api/services/proxy?group=Data&service=${name}&index=0`);
@@ -10,6 +10,13 @@ function element(tag, className, properties = {}, ...children) {
   const node = Object.assign(document.createElement(tag), { className, ...properties });
   node.append(...children);
   return node;
+}
+
+// "1 h 46 min", from the 100 ns ticks Jellyfin counts in.
+function duration(ticks) {
+  const minutes = Math.round((ticks ?? 0) / 600000000);
+  const hours = Math.floor(minutes / 60);
+  return [hours && `${hours} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(" ");
 }
 
 // Films at the top of the page. They take turns, newest first, until one is
@@ -30,10 +37,7 @@ function element(tag, className, properties = {}, ...children) {
     `${jellyfin}/Items/${film.Id}/Images/${type}?maxWidth=${width}`;
 
   function facts(film) {
-    const minutes = Math.round((film.RunTimeTicks ?? 0) / 600000000);
-    const hours = Math.floor(minutes / 60);
-    const length = [hours && `${hours} h`, minutes % 60 && `${minutes % 60} min`];
-    return [film.ProductionYear, length.filter(Boolean).join(" ")].filter(Boolean).join(", ");
+    return [film.ProductionYear, duration(film.RunTimeTicks)].filter(Boolean).join(", ");
   }
 
   // Waits for a picture, so films never change to a half-loaded one. Gives null
@@ -275,6 +279,55 @@ function element(tag, className, properties = {}, ...children) {
 
   // Matches the phone's status bar to the page.
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = "#150d0a";
+})();
+
+// Unfinished films in the Jellyfin card, as rows like the torrents next to it.
+(() => {
+  const EVERY = 60000; // ms between updates
+
+  const card = document.querySelector('.service[data-name="Jellyfin"] .service-card');
+  const link = card?.querySelector("a");
+  if (!link) return;
+  const jellyfin = new URL(link.href).origin;
+  const list = element("div", "unfinished");
+
+  function row(film) {
+    const { PlaybackPositionTicks: position = 0, PlayedPercentage: percent = 0 } = film.UserData ?? {};
+    const progress = element("div", "progress");
+    progress.style.width = `${Math.min(Math.max(percent, 0), 100)}%`;
+    return element(
+      "a",
+      "",
+      { href: `${jellyfin}/web/#/details?id=${film.Id}` },
+      progress,
+      element("span", "name", { textContent: film.Name, title: film.Name }),
+      element("span", "left", {
+        textContent: `${duration(film.RunTimeTicks - position) || "1 min"} left`,
+      }),
+    );
+  }
+
+  let shown = "";
+  async function update() {
+    if (document.hidden) return;
+    try {
+      const { Items } = await homepageData("Unfinished");
+      if (!Array.isArray(Items)) throw new Error("no film list in the answer");
+      const latest = JSON.stringify(Items);
+      if (latest === shown) return;
+      shown = latest;
+      list.replaceChildren(...Items.map(row));
+      // Without any, the card keeps Homepage's "No Active Streams".
+      if (Items.length) card.append(list);
+      else list.remove();
+    } catch (error) {
+      console.error("Unfinished films failed:", error);
+    }
+  }
+
+  update();
+  setInterval(update, EVERY);
+  document.addEventListener("visibilitychange", update);
 })();
 
 // "More stats": a section under the main stats that opens on demand. Nothing is

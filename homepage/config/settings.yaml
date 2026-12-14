@@ -14,3 +14,7 @@ layout:
   Media:
     style: row
     columns: 2
+
+# Otherwise typing anywhere on the page opens a search box for the links.
+quicklaunch:
+  disabled: true

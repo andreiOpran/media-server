@@ -44,6 +44,14 @@
             Authorization: MediaBrowser Token="{{HOMEPAGE_VAR_JELLYFIN_KEY}}"
           refreshInterval: &rarely 3600000
           mappings: &none []
+    # Films someone started but didn't finish, last watched first.
+    - Unfinished:
+        widget:
+          type: customapi
+          url: http://127.0.0.1:8096/UserItems/Resume?UserId={{HOMEPAGE_VAR_JELLYFIN_USER_ID}}&IncludeItemTypes=Movie&ExcludeActiveSessions=true&Limit=10&EnableImages=false
+          headers: *jellyfin
+          refreshInterval: *rarely
+          mappings: *none
     - Sizes:
         widget:
           type: customapi
