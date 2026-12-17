@@ -7,6 +7,7 @@
 - /downloads shows everything that is downloading, and pauses or resumes it.
 - /seeding shows what is shared, and stops or starts sharing.
 - /status shows both at once, and turns qBittorrent's slow mode on or off.
+- /get searches FileList for a film, and downloads the torrent that is picked.
 - It tells when a download is stuck.
 - It warns when the disk is almost full.
 - Next to that, it picks the subtitles that films start with (default_subtitles.py).
@@ -37,10 +38,18 @@ UPDATE = 15  # seconds between progress updates
 STUCK = 3600  # seconds without any data before a download counts as stuck
 MOST = 30  # films in the list, largest first
 LARGEST_TORRENT = 10_000_000  # bytes, of the .torrent file itself
+SEEDERS = 5  # fewer than this, and a torrent is a last resort
+CHOICES = 5  # torrents to pick from
+# GB a film should have: smaller ones look worse, larger ones take long.
+SENSIBLE = {"720p": (2, 8), "1080p": (4, 12), "2160p": (10, 40)}
+FILMS = 8  # films to pick from, when a name fits several
 
 TELEGRAM = "https://api.telegram.org"
 JELLYFIN = "http://127.0.0.1:8096"
 QBITTORRENT = "http://127.0.0.1:18080"
+FILELIST = "https://filelist.io"
+# Filme HD, Filme HD-RO and Filme 4K. Not the Blu-Ray discs, they are folders of files.
+CATEGORIES = "4,19,6"
 MEDIA = "/srv/media"
 SENT = Path("/state/disk-alert-sent")  # on disk, so a restart doesn't repeat the alert
 WATCHED = Path("/state/downloads.json")
@@ -273,6 +282,72 @@ def torrents_of(film):
     return found
 
 
+# FileList
+
+class FileList:
+    """Searches FileList. Its links hold the passkey, so they never get logged or shown."""
+
+    def __init__(self):
+        self.refused = False
+
+    def get(self, path, **params):
+        user, key = os.environ.get("FILELIST_USERNAME"), os.environ.get("FILELIST_PASSKEY")
+        if not user or not key:
+            raise Problem("/get needs FILELIST_USERNAME and FILELIST_PASSKEY in .env.")
+        # Never again after a refusal: too many of them get the account blocked.
+        if self.refused:
+            raise Problem("FileList didn't accept the username and passkey in .env.")
+        query = urllib.parse.urlencode({**params, "username": user, "passkey": key})
+        request = urllib.request.Request(f"{FILELIST}/{path}?{query}", headers={"User-Agent": "media-server"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as answer:
+                return answer.read(LARGEST_TORRENT + 1)
+        except urllib.error.HTTPError as error:
+            log("FileList: HTTP", error.code)  # the error itself could show the address
+            if error.code == 403:
+                self.refused = True
+                raise Problem("FileList didn't accept the username and passkey in .env.") from None
+            if error.code == 429:
+                raise Problem("FileList allows 150 searches an hour. Try again later.") from None
+            raise Problem("FileList doesn't work right now. Try again later.") from None
+        except OSError as error:
+            log("FileList:", type(error).__name__)
+            raise Problem("FileList doesn't answer.") from None
+
+    def search(self, **params):
+        found = json.loads(self.get("api.php", action="search-torrents", category=CATEGORIES, **params))
+        return found if isinstance(found, list) else []
+
+    def torrent(self, number):
+        data = self.get("download.php", id=number)
+        if len(data) > LARGEST_TORRENT:
+            raise Problem("This file is too large for a .torrent file.")
+        return data
+
+
+filelist = FileList()
+
+
+def quality(torrent):
+    if found := re.search(r"\b(2160p|1080p|720p)\b", torrent["name"], re.I):
+        return found[1].lower()
+    return "2160p" if "4K" in torrent["category"] else None
+
+
+def wanted(text):
+    """What to search for, the quality, and the year if one was typed."""
+    words = text.split()
+    pick = "1080p"
+    for word in list(words):
+        if word.lower() in ("4k", "uhd", "2160p", "1080p", "720p"):
+            pick = {"4k": "2160p", "uhd": "2160p"}.get(word.lower(), word.lower())
+            words.remove(word)
+    year = next((word for word in words if re.fullmatch(r"(19|20)\d{2}", word)), None)
+    if year and len(words) > 1:
+        words.remove(year)
+    return " ".join(words), pick, year
+
+
 # .torrent files
 
 def decode(data, at=0):
@@ -346,7 +421,7 @@ def pick(film_id):
 
 def ask(film_id, message):
     film, others, torrents = pick(film_id)
-    text = f"Delete {film['name']}?"
+    text = f"🗑️ Delete {film['name']}?"
     if others:
         text += "\n\nThey were downloaded together, so this also deletes:\n"
         text += "\n".join(other["name"] for other in others)
@@ -359,6 +434,104 @@ def ask(film_id, message):
     # How many films the question was about, so the answer can't cover more.
     data = f"del:{film['id']}:{int(time.time())}:{len(others)}"
     say(text, [button("Delete", data), button("Cancel", "list")], message)
+
+
+def search(text):
+    """/get NAME: the films that fit, or the torrents if only one does."""
+    if text.lower().startswith("tt") or "imdb.com" in text:
+        if found := re.search(r"tt\d+", text):
+            return choose(found[0], wanted(text.replace(found[0], ""))[1])
+    name, pick, year = wanted(text)
+    if not name:
+        return say("Which film? For example:\n/get Zodiac\n/get Zodiac 2007 4k\n/get tt0443706 720p")
+    torrents = filelist.search(type="name", query=name)
+    films = {}
+    for torrent in torrents:
+        if torrent.get("imdb"):
+            films.setdefault(torrent["imdb"], []).append(torrent)
+    if year:
+        films = {imdb: each for imdb, each in films.items() if any(year in t["name"] for t in each)}
+    if not films:
+        return say(f"Nothing on FileList for {name}" + (f" from {year}" if year else "") + ".")
+    if len(films) == 1:
+        return choose(next(iter(films)), pick)
+    # The most downloaded first: that is usually the one meant.
+    order = sorted(films.items(), key=lambda item: -sum(t["times_completed"] for t in item[1]))
+    say(
+        "🎬 Which film?",
+        [button(title(each), f"film:{imdb}:{pick}") for imdb, each in order[:FILMS]],
+    )
+
+
+def title(torrents):
+    """The name most torrents of a film give, such as Zodiac (2007)."""
+    names = [short(torrent["name"]) for torrent in torrents]
+    return max(set(names), key=names.count)
+
+
+def choose(imdb, pick, message=None):
+    """The best torrents of a film: the quality asked for first, then the others."""
+    torrents = [t for t in filelist.search(type="imdb", query=imdb) if quality(t)]
+    if not torrents:
+        return say("Nothing on FileList for this film.", message=message)
+    name = title(torrents)
+    others = sorted({quality(t) for t in torrents} - {pick}, key=lambda q: int(q[:-1]))
+    switch_to = [[{"text": f"{other} first", "callback_data": f"film:{imdb}:{other}"} for other in others]]
+
+    def sensible(torrent):
+        low, high = SENSIBLE[quality(torrent)]
+        return low <= torrent["size"] / 1e9 <= high
+
+    def rank(torrent):
+        # Freeleech downloads don't count against the ratio on FileList.
+        return (
+            quality(torrent) != pick,
+            torrent["seeders"] < SEEDERS,
+            not torrent["freeleech"],
+            not sensible(torrent),
+            "HD-RO" not in torrent["category"],
+            -torrent["seeders"],
+        )
+
+    best = sorted(torrents, key=rank)[:CHOICES]
+    space = free()
+    lines = []
+    for number, torrent in enumerate(best, 1):
+        notes = [amount(torrent["size"]), f"{torrent['seeders']} seeders"]
+        if "HD-RO" in torrent["category"]:
+            notes.append("Romanian subtitles")
+        if torrent["seeders"] < SEEDERS:
+            notes.append("few seeders, could be slow")
+        low, high = SENSIBLE[quality(torrent)]
+        if torrent["size"] > space:
+            notes.append("doesn't fit")
+        elif torrent["size"] / 1e9 > high:
+            notes.append("large")
+        elif torrent["size"] / 1e9 < low:
+            notes.append("small, may look worse")
+        lines.append(f"{number}. {tags(torrent)} {quality(torrent)}\n{torrent['name']}\n{', '.join(notes)}")
+    found = sum(quality(t) == pick for t in torrents)
+    head = f"🎬 {name}, {pick} first" + ("" if found else f" (FileList has no {pick})")
+    say(
+        f"{head}:\n\n" + "\n\n".join(lines) + f"\n\n{amount(space)} free. Which one?",
+        [
+            button(f"{number}. {tags(t)} {quality(t)}, {amount(t['size'])}, {t['seeders']} seeders", f"take:{t['id']}")
+            for number, t in enumerate(best, 1)
+        ] + (switch_to if others else []),
+        message,
+    )
+
+
+def tags(torrent):
+    """Large, so freeleech stands out."""
+    found = "🟢 [FREELEECH]" if torrent["freeleech"] else "🔴 [NOT FREELEECH]"
+    return found + (" ⏫ [DOUBLE UP]" if torrent.get("doubleup") else "")
+
+
+def take(number, message):
+    data = filelist.torrent(int(number))
+    say(f"Picked:\n{read_torrent(data)[0]}", message=message)
+    add(data)  # with its own message, which shows the progress
 
 
 def delete(film_id, asked, expected, message):
@@ -389,15 +562,18 @@ def delete(film_id, asked, expected, message):
         raise Problem(f"{film['name']} couldn't be deleted completely. Check it in Jellyfin.")
     scan_library()
     names = "\n".join(each["name"] for each in doomed)
-    say(f"Deleted:\n{names}\n\n{amount(free())} free.", [button("Delete another film", "list")], message)
+    say(f"✅ Deleted:\n{names}\n\n{amount(free())} free.", [button("Delete another film", "list")], message)
 
 
-def add(document):
+def add_document(document):
     if not document.get("file_name", "").lower().endswith(".torrent"):
         raise Problem("I can only use .torrent files.")
     if document.get("file_size", 0) > LARGEST_TORRENT:
         raise Problem("This file is too large for a .torrent file.")
-    data = attachment(document["file_id"])
+    add(attachment(document["file_id"]))
+
+
+def add(data):
     name, size, code = read_torrent(data)
     torrents = qbittorrent.torrents()
     if known := next((torrent for torrent in torrents if torrent["hash"] == code), None):
@@ -406,7 +582,7 @@ def add(document):
     space = [button("Free up space", "free")]
     if size and size > free():
         return say(
-            f"Not enough space, so I didn't add it:\n{name}\n\n"
+            f"💾 Not enough space, so I didn't add it:\n{name}\n\n"
             f"It needs {amount(size)}, and {amount(free())} is free. Free up space, then send it again.",
             space,
         )
@@ -421,7 +597,7 @@ def add(document):
         note = f"About {amount(left)} will be free afterwards." if left > 0 else (
             "The disk will be full before all downloads are finished."
         )
-    text = f"Downloading:\n{short(name)}\n" + (f"{amount(size)}\n" if size else "")
+    text = f"⬇️ Downloading:\n{short(name)}\n" + (f"{amount(size)}\n" if size else "")
     message = say(f"{text}\n{note}", progress_buttons(code, low) if code else space if low else ())
     if code:
         watched["messages"][code] = {"id": message, "name": short(name), "note": note, "low": low}
@@ -493,15 +669,15 @@ def finished(torrent):
 def switches(torrents, view, start, stop):
     """A button for each torrent, and buttons for all of them."""
     buttons = [
-        button(f"{start if stopped(torrent) else stop} {label(torrent)}",
+        button(f"{'▶️ ' + start if stopped(torrent) else '⏸️ ' + stop} {label(torrent)}",
                f"{'go' if stopped(torrent) else 'halt'}:{view}:{torrent['hash']}")
         for torrent in torrents[:MOST]
     ]
     row = []
     if any(not stopped(torrent) for torrent in torrents):
-        row.append({"text": f"{stop} all", "callback_data": f"halt:{view}:all"})
+        row.append({"text": f"⏸️ {stop} all", "callback_data": f"halt:{view}:all"})
     if any(stopped(torrent) for torrent in torrents):
-        row.append({"text": f"{start} all", "callback_data": f"go:{view}:all"})
+        row.append({"text": f"▶️ {start} all", "callback_data": f"go:{view}:all"})
     return [*buttons, row, button("Refresh", "downloads" if view == "dl" else "seeding")]
 
 
@@ -513,7 +689,9 @@ def show_downloads(message=None):
     active = newest_first(t for t in qbittorrent.torrents() if not finished(t))
     if not active:
         return say("Nothing is downloading.", message=message)
-    text = "\n\n".join(f"{short(torrent['name'])}\n{progress(torrent)}" for torrent in active[:MOST])
+    text = "\n\n".join(
+        f"{'⏸️' if stopped(torrent) else '⬇️'} {short(torrent['name'])}\n{progress(torrent)}" for torrent in active[:MOST]
+    )
     if len(active) > MOST:
         text += f"\n\nAnd {len(active) - MOST} more, see qBittorrent."
     say(text, switches(active, "dl", "Resume", "Pause"), message)
@@ -544,7 +722,9 @@ def show_seeding(message=None):
     done = newest_first(t for t in qbittorrent.torrents() if finished(t))
     if not done:
         return say("Nothing is finished, so nothing is shared.", message=message)
-    text = "\n\n".join(f"{short(torrent['name'])}\n{sharing(torrent)}" for torrent in done[:MOST])
+    text = "\n\n".join(
+        f"{'⏸️' if stopped(torrent) else '⬆️'} {short(torrent['name'])}\n{sharing(torrent)}" for torrent in done[:MOST]
+    )
     if len(done) > MOST:
         text += f"\n\nAnd {len(done) - MOST} more, see qBittorrent."
     say(text, switches(done, "seed", "Share", "Stop"), message)
@@ -579,14 +759,14 @@ def show_status(message=None):
     shared = [t for t in done if not stopped(t)]
 
     paused = sum(map(stopped, loading))
-    text = f"Downloading: {len(loading)}" + (f", {paused} paused" if paused else "")
+    text = f"⬇️ Downloading: {len(loading)}" + (f", {paused} paused" if paused else "")
     if loading:
         text += f", at {rate(server['dl_info_speed'])}"
     for torrent in loading[:MOST]:
         now = "paused" if stopped(torrent) else rate(torrent["dlspeed"])
         text += f"\n· {label(torrent)}, {int(torrent['progress'] * 100)}%, {now}"
 
-    text += f"\n\nSharing: {len(shared)} of {len(done)}"
+    text += f"\n\n⬆️ Sharing: {len(shared)} of {len(done)}"
     if shared:
         text += f", at {rate(server['up_info_speed'])}"
     for torrent in [t for t in shared if t["upspeed"] >= 10_000][:MOST]:
@@ -599,13 +779,13 @@ def show_status(message=None):
     if slow:
         settings = json.loads(qbittorrent("app/preferences"))
         text += (
-            f"\n\nSlow mode is on: {limit(settings['alt_dl_limit'])} down, "
+            f"\n\n🐢 Slow mode is on: {limit(settings['alt_dl_limit'])} down, "
             f"{limit(settings['alt_up_limit'])} up."
         )
     if server.get("connection_status") == "firewalled":
-        text += "\n\nqBittorrent is firewalled: others can't connect to it, so sharing is slower."
+        text += "\n\n⚠️ qBittorrent is firewalled: others can't connect to it, so sharing is slower."
     elif server.get("connection_status") == "disconnected":
-        text += "\n\nqBittorrent has no connection."
+        text += "\n\n⚠️ qBittorrent has no connection."
     say(
         text,
         [
@@ -663,9 +843,9 @@ def update_message(code, message, torrent):
     if not torrent:
         text = f"Removed:\n{message['name']}"
     elif torrent["progress"] >= 1:
-        text = f"Downloaded:\n{message['name']}\n{amount(torrent['size'])}"
+        text = f"✅ Downloaded:\n{message['name']}\n{amount(torrent['size'])}"
     else:
-        text = f"Downloading:\n{message['name']}\n{progress(torrent)}\n\n{message['note']}"
+        text = f"⬇️ Downloading:\n{message['name']}\n{progress(torrent)}\n\n{message['note']}"
         buttons = progress_buttons(code, message["low"])
     if shown.get(code) != text:
         try:
@@ -692,7 +872,7 @@ def check_stuck(code, torrent):
             watched["told"].remove(code)
     elif now - since > STUCK and code not in watched["told"]:
         say(
-            f"Stuck download:\n{short(torrent['name'])}\n{int(torrent['progress'] * 100)}% done, "
+            f"⚠️ Stuck download:\n{short(torrent['name'])}\n{int(torrent['progress'] * 100)}% done, "
             f"no data for {duration(STUCK)}.",
             [button("Remove it", f"drop:{code}"), button("Keep waiting", f"keep:{code}")],
         )
@@ -716,7 +896,7 @@ def keep(code, message):
 def drop(code, message):
     torrent = unfinished(code)
     say(
-        f"Remove this download?\n{torrent['name']}\n\n"
+        f"🗑️ Remove this download?\n{torrent['name']}\n\n"
         f"This deletes the {amount(torrent['completed'])} it has so far.",
         [button("Remove", f"rm:{code}:{int(time.time())}"), button("Keep waiting", f"keep:{code}")],
         message,
@@ -729,7 +909,7 @@ def remove(code, asked, message):
     torrent = unfinished(code)
     log("Removing:", torrent["name"])
     qbittorrent("torrents/delete", hashes=code, deleteFiles="true")
-    say(f"Removed:\n{short(torrent['name'])}", message=message)
+    say(f"🗑️ Removed:\n{short(torrent['name'])}", message=message)
 
 
 def wait_until_gone(files):
@@ -771,6 +951,10 @@ def handle(update):
                 toggle_slow(here)
             elif action in ("go", "halt"):
                 switch(action, *rest, here)
+            elif action == "film":
+                choose(*rest, here)
+            elif action == "take":
+                take(*rest, here)
             elif action == "progress":
                 refresh(*rest)
             elif action == "keep":
@@ -784,17 +968,22 @@ def handle(update):
             elif action == "del":
                 delete(*rest, here)
         elif "document" in message:
-            add(message["document"])
+            add_document(message["document"])
+        elif (words := message.get("text", "").split(maxsplit=1) or [""])[0].split("@")[0] == "/get":
+            search(words[1] if len(words) > 1 else "")
+        elif re.search(r"imdb\.com/(.+/)?title/tt\d+", message.get("text", "")):
+            search(message["text"])  # a link shared from IMDb, without /get
         elif command := {
             "/delete": show_list,
             "/downloads": show_downloads,
             "/seeding": show_seeding,
             "/status": show_status,
             "/slow": toggle_slow,
-        }.get(message.get("text", "").split("@")[0].strip()):
+        }.get(words[0].split("@")[0]):
             command()
         else:
             say(
+                "/get NAME finds a film on FileList and downloads it. An IMDb link works too.\n"
                 "Send me a .torrent file to download it.\n"
                 "/status shows downloads and sharing at once.\n"
                 "/downloads pauses or resumes downloads.\n"
@@ -803,7 +992,7 @@ def handle(update):
                 "/delete removes a film."
             )
     except Problem as problem:
-        say(str(problem), [button("Show films", "list")] if press and action in ("ask", "del") else (), here)
+        say(f"❌ {problem}", [button("Show films", "list")] if press and action in ("ask", "del") else (), here)
 
 
 def check_disk():
@@ -813,7 +1002,7 @@ def check_disk():
             SENT.unlink()
             log(f"{space:.1f} GB free, armed again")
     elif space < LOW:
-        say(f"Disk almost full\n{amount(free())} free", [button("Free up space", "free")])
+        say(f"💾 Disk almost full\n{amount(free())} free", [button("Free up space", "free")])
         # Only now, so without a connection it tries again.
         SENT.touch()
         log(f"{space:.1f} GB free, alert sent")
@@ -833,6 +1022,7 @@ def main():
                 telegram(
                     "setMyCommands",
                     commands=[
+                        {"command": "get", "description": "Find a film on FileList"},
                         {"command": "status", "description": "Show downloads and sharing"},
                         {"command": "downloads", "description": "Pause or resume downloads"},
                         {"command": "seeding", "description": "Stop or start sharing"},

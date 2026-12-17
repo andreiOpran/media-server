@@ -66,5 +66,5 @@ free=$(df -Pk /srv/media | awk 'NR == 2 {
   if (size >= 999.5e6) printf "%.1f GB", size / 1e9
   else printf "%.0f MB", size / 1e6
 }')
-"$(dirname "$0")/send.sh" "Download finished" "$name
+"$(dirname "$0")/send.sh" "✅ Download finished" "$name
 ${free:-Unknown space} free" "$picture"
