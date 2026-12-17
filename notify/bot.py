@@ -4,7 +4,9 @@
 - /delete removes films. It goes through qBittorrent and Jellyfin, so a film is
   gone from both, and never touches files itself.
 - A .torrent file sent to it starts downloading, and the answer shows the progress.
-- /downloads shows everything that is downloading.
+- /downloads shows everything that is downloading, and pauses or resumes it.
+- /seeding shows what is shared, and stops or starts sharing.
+- /status shows both at once, and turns qBittorrent's slow mode on or off.
 - It tells when a download is stuck.
 - It warns when the disk is almost full.
 - Next to that, it picks the subtitles that films start with (default_subtitles.py).
@@ -87,6 +89,10 @@ def short(name):
 
 def free():
     return shutil.disk_usage(MEDIA).free
+
+
+def rate(speed):
+    return f"{speed / 1e6:.1f} MB/s" if speed >= 1e6 else f"{speed / 1e3:.0f} KB/s"
 
 
 # Telegram
@@ -461,8 +467,7 @@ def progress(torrent):
     elif torrent["dlspeed"] < 10_000:
         now = "waiting for data"
     else:
-        speed = torrent["dlspeed"]
-        now = f"{speed / 1e6:.1f} MB/s" if speed >= 1e6 else f"{speed / 1e3:.0f} KB/s"
+        now = rate(torrent["dlspeed"])
         if 0 < torrent["eta"] < 8640000:  # qBittorrent's "never"
             now += f", about {duration(torrent['eta'])} left"
     # Rounded down, so 100% means finished.
@@ -472,10 +477,151 @@ def progress(torrent):
     )
 
 
+def stopped(torrent):
+    return torrent["state"] in ("pausedDL", "pausedUP", "stoppedDL", "stoppedUP")
+
+
+def label(torrent, size=30):
+    name = short(torrent["name"])
+    return name if len(name) <= size else name[:size - 1] + "…"
+
+
+def finished(torrent):
+    return torrent["progress"] >= 1
+
+
+def switches(torrents, view, start, stop):
+    """A button for each torrent, and buttons for all of them."""
+    buttons = [
+        button(f"{start if stopped(torrent) else stop} {label(torrent)}",
+               f"{'go' if stopped(torrent) else 'halt'}:{view}:{torrent['hash']}")
+        for torrent in torrents[:MOST]
+    ]
+    row = []
+    if any(not stopped(torrent) for torrent in torrents):
+        row.append({"text": f"{stop} all", "callback_data": f"halt:{view}:all"})
+    if any(stopped(torrent) for torrent in torrents):
+        row.append({"text": f"{start} all", "callback_data": f"go:{view}:all"})
+    return [*buttons, row, button("Refresh", "downloads" if view == "dl" else "seeding")]
+
+
+def newest_first(torrents):
+    return sorted(torrents, key=lambda torrent: -torrent["added_on"])
+
+
 def show_downloads(message=None):
-    active = [torrent for torrent in qbittorrent.torrents() if torrent["progress"] < 1]
+    active = newest_first(t for t in qbittorrent.torrents() if not finished(t))
+    if not active:
+        return say("Nothing is downloading.", message=message)
     text = "\n\n".join(f"{short(torrent['name'])}\n{progress(torrent)}" for torrent in active[:MOST])
-    say(text or "Nothing is downloading.", [button("Refresh", "downloads")] if active else (), message)
+    if len(active) > MOST:
+        text += f"\n\nAnd {len(active) - MOST} more, see qBittorrent."
+    say(text, switches(active, "dl", "Resume", "Pause"), message)
+
+
+def sharing(torrent):
+    """How sharing is going, and how much it shared so far."""
+    state = torrent["state"]
+    if stopped(torrent):
+        now = "not sharing"
+    elif state in ("error", "missingFiles"):
+        now = "stopped by an error, see qBittorrent"
+    elif state == "queuedUP":
+        now = "waiting for its turn"
+    elif state.startswith("checking"):
+        now = "checking files"
+    elif torrent["upspeed"] >= 10_000:
+        now = f"sharing at {rate(torrent['upspeed'])}"
+    else:
+        now = "sharing, nobody is downloading"
+    return (
+        f"{now}\nratio {max(torrent['ratio'], 0):.2f}, "
+        f"{amount(torrent['uploaded'])} sent in {duration(torrent['seeding_time'])}"
+    )
+
+
+def show_seeding(message=None):
+    done = newest_first(t for t in qbittorrent.torrents() if finished(t))
+    if not done:
+        return say("Nothing is finished, so nothing is shared.", message=message)
+    text = "\n\n".join(f"{short(torrent['name'])}\n{sharing(torrent)}" for torrent in done[:MOST])
+    if len(done) > MOST:
+        text += f"\n\nAnd {len(done) - MOST} more, see qBittorrent."
+    say(text, switches(done, "seed", "Share", "Stop"), message)
+
+
+def switch(action, view, code, message):
+    """Pauses or resumes one torrent, or all in the list, then shows the list again."""
+    start = action == "go"
+    mine = [t for t in qbittorrent.torrents() if finished(t) == (view == "seed")]
+    chosen = [t for t in mine if (code == "all" or t["hash"] == code) and stopped(t) == start]
+    if chosen:
+        codes = {torrent["hash"] for torrent in chosen}
+        qbittorrent("torrents/resume" if start else "torrents/pause", hashes="|".join(codes))
+        log("Started:" if start else "Stopped:", ", ".join(torrent["name"] for torrent in chosen))
+        # qBittorrent takes a moment, and the list should show the new state.
+        for _ in range(10):
+            time.sleep(0.5)
+            if all(stopped(t) != start for t in qbittorrent.torrents() if t["hash"] in codes):
+                break
+    (show_seeding if view == "seed" else show_downloads)(message)
+
+
+def limit(speed):
+    return rate(speed) if speed else "no limit"
+
+
+def show_status(message=None):
+    server = json.loads(qbittorrent("sync/maindata"))["server_state"]
+    torrents = newest_first(qbittorrent.torrents())
+    loading = [t for t in torrents if not finished(t)]
+    done = [t for t in torrents if finished(t)]
+    shared = [t for t in done if not stopped(t)]
+
+    paused = sum(map(stopped, loading))
+    text = f"Downloading: {len(loading)}" + (f", {paused} paused" if paused else "")
+    if loading:
+        text += f", at {rate(server['dl_info_speed'])}"
+    for torrent in loading[:MOST]:
+        now = "paused" if stopped(torrent) else rate(torrent["dlspeed"])
+        text += f"\n· {label(torrent)}, {int(torrent['progress'] * 100)}%, {now}"
+
+    text += f"\n\nSharing: {len(shared)} of {len(done)}"
+    if shared:
+        text += f", at {rate(server['up_info_speed'])}"
+    for torrent in [t for t in shared if t["upspeed"] >= 10_000][:MOST]:
+        text += f"\n· {label(torrent)}, {rate(torrent['upspeed'])}"
+
+    ratio = server.get("global_ratio", "")
+    text += f"\n\n{amount(server['alltime_ul'])} sent in all" + (f", ratio {ratio}." if ratio else ".")
+    text += f"\n{amount(free())} free."
+    slow = server["use_alt_speed_limits"]
+    if slow:
+        settings = json.loads(qbittorrent("app/preferences"))
+        text += (
+            f"\n\nSlow mode is on: {limit(settings['alt_dl_limit'])} down, "
+            f"{limit(settings['alt_up_limit'])} up."
+        )
+    if server.get("connection_status") == "firewalled":
+        text += "\n\nqBittorrent is firewalled: others can't connect to it, so sharing is slower."
+    elif server.get("connection_status") == "disconnected":
+        text += "\n\nqBittorrent has no connection."
+    say(
+        text,
+        [
+            [{"text": "Downloads", "callback_data": "downloads"}, {"text": "Seeding", "callback_data": "seeding"}],
+            button("Slow mode off" if slow else "Slow mode on", "slow"),
+            button("Refresh", "status"),
+        ],
+        message,
+    )
+
+
+def toggle_slow(message=None):
+    qbittorrent("transfer/toggleSpeedLimitsMode")
+    log("Slow mode switched")
+    time.sleep(0.5)
+    show_status(message)
 
 
 def check_downloads():
@@ -617,6 +763,14 @@ def handle(update):
                 show_list()  # keeps the message it belongs to
             elif action == "downloads":
                 show_downloads(here)
+            elif action == "seeding":
+                show_seeding(here)
+            elif action == "status":
+                show_status(here)
+            elif action == "slow":
+                toggle_slow(here)
+            elif action in ("go", "halt"):
+                switch(action, *rest, here)
             elif action == "progress":
                 refresh(*rest)
             elif action == "keep":
@@ -631,14 +785,21 @@ def handle(update):
                 delete(*rest, here)
         elif "document" in message:
             add(message["document"])
-        elif message.get("text", "").split("@")[0] == "/delete":
-            show_list()
-        elif message.get("text", "").split("@")[0] == "/downloads":
-            show_downloads()
+        elif command := {
+            "/delete": show_list,
+            "/downloads": show_downloads,
+            "/seeding": show_seeding,
+            "/status": show_status,
+            "/slow": toggle_slow,
+        }.get(message.get("text", "").split("@")[0].strip()):
+            command()
         else:
             say(
                 "Send me a .torrent file to download it.\n"
-                "/downloads shows what is downloading.\n"
+                "/status shows downloads and sharing at once.\n"
+                "/downloads pauses or resumes downloads.\n"
+                "/seeding stops or starts sharing.\n"
+                "/slow turns qBittorrent's slow mode on or off.\n"
                 "/delete removes a film."
             )
     except Problem as problem:
@@ -672,7 +833,10 @@ def main():
                 telegram(
                     "setMyCommands",
                     commands=[
-                        {"command": "downloads", "description": "Show what is downloading"},
+                        {"command": "status", "description": "Show downloads and sharing"},
+                        {"command": "downloads", "description": "Pause or resume downloads"},
+                        {"command": "seeding", "description": "Stop or start sharing"},
+                        {"command": "slow", "description": "Turn slow mode on or off"},
                         {"command": "delete", "description": "Remove a film"},
                     ],
                     scope={"type": "chat", "chat_id": CHAT},

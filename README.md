@@ -78,6 +78,9 @@ The scripts are in `notify/`:
 - **Download finished:** the film with its poster, and the free disk space. qBittorrent runs `download-finished.sh`, which first has Jellyfin scan its library, so the film shows up right away. If there is no poster after 4 minutes, the message comes without one.
 - **Disk almost full:** once, when less than 15 GB is free. It can come again after at least 17 GB was free. The limits are at the top of `bot.py`; after changing them, run `docker compose restart telegram-bot`.
 - **Add downloads:** send the bot a `.torrent` file. It refuses if the disk has too little space. The answer shows the progress, updated every 15 seconds. `/downloads` shows everything that is downloading, also torrents added in qBittorrent.
+- **Pause downloads:** `/downloads` has a button for each download to pause or resume it, and one for all of them.
+- **Sharing:** `/seeding` shows each finished torrent with its ratio, what it sent and for how long, and stops or starts sharing it. Private sites want a minimum ratio or time before you stop.
+- **Overview:** `/status` shows downloads and sharing at once, with the speeds, everything sent so far and the free space. Its button, or `/slow`, turns on qBittorrent's alternative speed limits, set under Options > Speed.
 - **Stuck downloads:** once, when a torrent got no data for an hour, with a button to remove it.
 - **Delete films:** send `/delete`, or press "Free up space" under the disk alert. It shows how long the film was shared and asks before deleting, then removes the film from Jellyfin and its torrent from qBittorrent, with all files. Films only, not series. If you delete a torrent in qBittorrent instead, the bot notices within a minute and has Jellyfin scan its library.
 
